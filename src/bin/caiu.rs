@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use caiu::{report, table};
+use caiu::{feedback, report, table};
+use serde::Serialize;
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--json]"
+        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--json]\n  caiu skip [--runs PATH] [--results PATH] [--json] [--all]"
     );
 }
 
@@ -131,6 +132,107 @@ fn run_report(args: ReportArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+struct SkipArgs {
+    runs: PathBuf,
+    results: PathBuf,
+    json: bool,
+    all: bool,
+}
+
+fn parse_skip_args(mut args: impl Iterator<Item = String>) -> Result<SkipArgs, String> {
+    let mut parsed = SkipArgs {
+        runs: PathBuf::from("runs.jsonl"),
+        results: PathBuf::from("results.jsonl"),
+        json: false,
+        all: false,
+    };
+
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--runs" => parsed.runs = parse_flag_value(flag, inline, &mut args)?,
+            "--results" => parsed.results = parse_flag_value(flag, inline, &mut args)?,
+            "--json" if inline.is_none() => parsed.json = true,
+            "--all" if inline.is_none() => parsed.all = true,
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+
+    Ok(parsed)
+}
+
+#[derive(Serialize)]
+struct SkipJsonRow<'a> {
+    #[serde(flatten)]
+    feedback: &'a feedback::OfferFeedback,
+    skip: bool,
+}
+
+fn run_skip(args: SkipArgs) -> ExitCode {
+    let rows = match feedback::feedback(&args.runs, &args.results) {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("caiu: {err:#}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let selected: Vec<&feedback::OfferFeedback> = rows
+        .iter()
+        .filter(|r| args.all || r.should_skip())
+        .collect();
+
+    if args.json {
+        let payload: Vec<SkipJsonRow<'_>> = selected
+            .into_iter()
+            .map(|r| SkipJsonRow {
+                feedback: r,
+                skip: r.should_skip(),
+            })
+            .collect();
+        match serde_json::to_string_pretty(&payload) {
+            Ok(out) => {
+                println!("{out}");
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("caiu: {err:#}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    if selected.is_empty() {
+        println!("no offers to skip");
+        return ExitCode::SUCCESS;
+    }
+
+    for r in selected {
+        let rate = match r.first_pass_rate {
+            Some(pct) => format!("{pct:.0}% ({}/{})", r.first_passes, r.first_attempts),
+            None => "N/A".into(),
+        };
+        if args.all {
+            println!(
+                "{}  first-pass {}  consecutive failures {}  skip {}",
+                r.offer,
+                rate,
+                r.consecutive_first_attempt_failures,
+                r.should_skip()
+            );
+        } else {
+            println!(
+                "{}  first-pass {}  consecutive failures {}",
+                r.offer, rate, r.consecutive_first_attempt_failures
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -140,6 +242,14 @@ fn main() -> ExitCode {
         }
         Some("report") => match parse_report_args(args) {
             Ok(parsed) => run_report(parsed),
+            Err(msg) => {
+                eprintln!("caiu: {msg}");
+                print_usage();
+                ExitCode::from(2)
+            }
+        },
+        Some("skip") => match parse_skip_args(args) {
+            Ok(parsed) => run_skip(parsed),
             Err(msg) => {
                 eprintln!("caiu: {msg}");
                 print_usage();

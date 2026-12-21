@@ -6,6 +6,7 @@
 //! only, never free text.
 
 pub mod error;
+pub mod feedback;
 pub mod report;
 pub mod table;
 pub mod verdicts;

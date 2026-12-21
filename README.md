@@ -13,11 +13,12 @@ events. The report gives attempts, the true first-pass rate (attempt 1 only),
 median seconds, cost per passed gate, and — joined with verdict events — cost
 per landed order and review rounds per order.
 
-## CLI (`caiu report`)
+## CLI (`caiu report` and `caiu skip`)
 
 ```sh
 caiu --version
 caiu report [--runs PATH] [--results PATH] [--events PATH] [--json]
+caiu skip [--runs PATH] [--results PATH] [--json] [--all]
 ```
 
 Default paths are `runs.jsonl`, `results.jsonl`, and `events.jsonl` in the
@@ -31,6 +32,25 @@ Text mode renders left-aligned columns:
 `--json` prints a JSON array of `SummaryRow` objects with `null` for unset
 optional metrics (`first_pass_rate`, `total_cost`, `cost_per_passed_gate`,
 `cost_per_landed_order`).
+
+## Source-order skip feedback (`feedback` / `caiu skip`)
+
+`feedback::feedback(runs_path, results_path)` derives per-`(kind, tier, offer)`
+`OfferFeedback` from the same collapsed entry stream as `report::summarize`:
+`start_failed` entries and collapsed in-flight intent lines do not count, and
+retry attempts (`attempt >= 2`) never count toward first-pass metrics or the
+failure streak.
+
+"Failed three times" means `consecutive_first_attempt_failures >= 3`
+(`SKIP_AFTER_CONSECUTIVE_FAILURES = 3`) — three trailing `attempt == 1 && !pass`
+entries in journal order for that offer in this journal. A subsequent passing
+first attempt resets the streak to `0`.
+
+`OfferFeedback::should_skip()` is a pure data recommendation: callers (such as
+`caim` matching) decide what to do with it; no ranking, scoring, or
+optimisation lives in `caiu`.
+
+`caiu skip` prints one line per offer with `should_skip()` (`<offer>  first-pass <rate-or-N/A>  consecutive failures <n>`), or `no offers to skip` with exit `0` when none qualify or the journal is empty. `--json` emits an array of the matching `OfferFeedback` objects with a `skip` boolean (`[]` when empty); `--all` includes every offer in the journal.
 
 ## The record shape and wire compatibility
 

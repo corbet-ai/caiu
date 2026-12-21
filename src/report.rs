@@ -11,35 +11,35 @@ use serde::{Deserialize, Serialize};
 use crate::verdicts::load_verdicts;
 
 #[derive(Debug, Deserialize)]
-struct Entry {
+pub(crate) struct Entry {
     #[serde(default)]
-    kind: Option<String>,
+    pub(crate) kind: Option<String>,
     #[serde(default)]
-    bucket: Option<String>,
+    pub(crate) bucket: Option<String>,
     #[serde(default)]
-    tier: Option<String>,
+    pub(crate) tier: Option<String>,
     #[serde(default)]
-    account: Option<String>,
+    pub(crate) account: Option<String>,
     #[serde(default)]
-    source: Option<String>,
+    pub(crate) source: Option<String>,
     #[serde(default)]
-    offer: Option<String>,
+    pub(crate) offer: Option<String>,
     #[serde(default)]
-    order_id: Option<String>,
-    model: String,
+    pub(crate) order_id: Option<String>,
+    pub(crate) model: String,
     #[serde(default)]
-    cost: Option<f64>,
+    pub(crate) cost: Option<f64>,
     /// `None` on eval `results.jsonl` rows (single-attempt evaluations count as attempt 1).
     #[serde(default)]
-    attempt: Option<u8>,
-    pass: bool,
-    seconds: f64,
+    pub(crate) attempt: Option<u8>,
+    pub(crate) pass: bool,
+    pub(crate) seconds: f64,
     #[serde(default)]
-    winner: bool,
+    pub(crate) winner: bool,
     #[serde(default)]
-    inflight: bool,
+    pub(crate) inflight: bool,
     #[serde(default)]
-    error: Option<serde_json::Value>,
+    pub(crate) error: Option<serde_json::Value>,
 }
 
 /// Aggregated statistics for one `(kind, tier, offer)`.
@@ -102,7 +102,7 @@ fn median(mut values: Vec<f64>) -> f64 {
     }
 }
 
-fn is_start_failed(e: &Entry) -> bool {
+pub(crate) fn is_start_failed(e: &Entry) -> bool {
     e.error
         .as_ref()
         .and_then(|v| v.get("kind"))
@@ -110,33 +110,36 @@ fn is_start_failed(e: &Entry) -> bool {
         == Some("start_failed")
 }
 
-fn entry_offer_key(e: &Entry) -> String {
-    e.offer
+pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
+    let kind = e
+        .kind
+        .clone()
+        .or_else(|| e.bucket.clone())
+        .unwrap_or_else(|| "unknown".into());
+    let tier = e.tier.clone().unwrap_or_default();
+    let account = e
+        .account
+        .clone()
+        .or_else(|| e.source.clone())
+        .unwrap_or_else(|| "unknown".into());
+    let offer = e
+        .offer
         .clone()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "{}/{}",
-                e.account
-                    .clone()
-                    .or_else(|| e.source.clone())
-                    .unwrap_or_else(|| "unknown".into()),
-                e.model
-            )
-        })
+        .unwrap_or_else(|| format!("{account}/{}", e.model));
+    (kind, tier, offer, account)
 }
 
-/// Aggregate `runs_path` and `results_path` by `(kind, tier, offer)`, joining verdicts from
-/// `events_path` (may be missing). First-pass rate is strictly scoped to `attempt == 1`.
-pub fn summarize_with_events(
-    runs_path: &Path,
-    results_path: &Path,
-    events_path: &Path,
-) -> Result<Vec<SummaryRow>> {
+fn entry_offer_key(e: &Entry) -> String {
+    resolve_identity(e).2
+}
+
+/// Load `runs_path` and `results_path`, collapsing in-flight intent lines with their
+/// matching completed `(order_id, attempt, offer)` line (excluding `start_failed`).
+pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Vec<Entry>> {
     let mut raw_entries = Vec::new();
     read_jsonl(runs_path, &mut raw_entries)?;
     read_jsonl(results_path, &mut raw_entries)?;
-    let verdicts = load_verdicts(events_path)?;
 
     // Collapse in-flight intent lines with the completed line of the SAME (order_id, attempt,
     // offer): exclude `start_failed` so a rewound candidate-1 start_failed never shadows
@@ -152,7 +155,7 @@ pub fn summarize_with_events(
                 .map(|id| (id.to_owned(), e.attempt.unwrap_or(1), entry_offer_key(e)))
         })
         .collect();
-    let entries: Vec<Entry> = raw_entries
+    Ok(raw_entries
         .into_iter()
         .filter(|e| {
             !(e.inflight
@@ -164,7 +167,18 @@ pub fn summarize_with_events(
                     ))
                 }))
         })
-        .collect();
+        .collect())
+}
+
+/// Aggregate `runs_path` and `results_path` by `(kind, tier, offer)`, joining verdicts from
+/// `events_path` (may be missing). First-pass rate is strictly scoped to `attempt == 1`.
+pub fn summarize_with_events(
+    runs_path: &Path,
+    results_path: &Path,
+    events_path: &Path,
+) -> Result<Vec<SummaryRow>> {
+    let entries = load_entries(runs_path, results_path)?;
+    let verdicts = load_verdicts(events_path)?;
 
     // Order -> (winning offer key, total reported cost, verdict rounds, latest verdict landed?)
     // Landed/rounds attribute to the WINNING attempt's (kind, tier, offer), never the first.
@@ -241,13 +255,7 @@ pub fn summarize_with_events(
         if start_failed {
             continue;
         }
-        let kind = e.kind.or(e.bucket).unwrap_or_else(|| "unknown".into());
-        let tier = e.tier.unwrap_or_default();
-        let account = e.account.or(e.source).unwrap_or_else(|| "unknown".into());
-        let offer = e
-            .offer
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{account}/{}", e.model));
+        let (kind, tier, offer, account) = resolve_identity(&e);
         let slot = groups.entry((kind, tier, offer)).or_default();
         slot.account = account;
         slot.model = e.model.clone();
