@@ -37,11 +37,14 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<String>,
     pub attempt: u8,
-    /// Order id shared by every attempt of one `cai run`.
+    /// What was asked for: the factory's order, or for a run of its own one `cai run`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub order_id: String,
-    /// The factory's request this attempt serves, when it serves one. A verdict that names
-    /// the same request is joined by it; `order_id` alone is the fallback.
+    /// The one piece of the order that lands. Rounds and cost per landed piece are counted
+    /// by it; records without it are counted by `order_id`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slice_id: String,
+    /// The one attempt at the piece. A verdict that names the same request is joined by it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request_id: String,
     /// Declared offer key (`account/model/access`).
@@ -151,6 +154,7 @@ mod tests {
             pools: vec![],
             attempt: 1,
             order_id: "o-1".into(),
+            slice_id: String::new(),
             request_id: String::new(),
             offer: "acc/m1/a1".into(),
             harness: String::new(),
@@ -182,6 +186,7 @@ mod tests {
         assert!(obj.contains_key("tokens_cached") && obj["tokens_cached"].is_null());
         assert!(obj.contains_key("cost") && obj["cost"].is_null());
         assert!(!obj.contains_key("inflight"));
+        assert!(!obj.contains_key("slice_id"));
         assert!(!obj.contains_key("request_id"));
         assert!(!obj.contains_key("pools"));
         assert_eq!(obj["error"]["kind"], "start_failed");

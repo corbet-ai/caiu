@@ -234,8 +234,9 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
     );
 }
 
-/// `(kind, attempts, landed, rounds per order, verdicts by order id)` of one report row.
-type Row = (String, u64, u64, f64, u64);
+/// One report row: `(kind, attempts, landed, cost per landed, rounds per piece,
+/// verdicts by order id, pieces by order id)`.
+type Row = (String, u64, u64, Option<f64>, f64, u64, u64);
 
 /// Journal and events files of one test, and the report the binary makes of them.
 struct Journal(tempfile::TempDir);
@@ -259,15 +260,18 @@ impl Journal {
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(out.status.success(), "{stderr}");
         let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        let count = |r: &serde_json::Value, name: &str| r[name].as_u64().unwrap();
         let rows = rows
             .iter()
             .map(|r| {
                 (
                     r["kind"].as_str().unwrap().to_owned(),
-                    r["attempts"].as_u64().unwrap(),
-                    r["landed_orders"].as_u64().unwrap(),
+                    count(r, "attempts"),
+                    count(r, "landed_orders"),
+                    r["cost_per_landed_order"].as_f64(),
                     r["review_rounds_per_order"].as_f64().unwrap(),
-                    r["verdicts_by_order_id"].as_u64().unwrap(),
+                    count(r, "verdicts_by_order_id"),
+                    count(r, "pieces_by_order_id"),
                 )
             })
             .collect();
@@ -275,64 +279,146 @@ impl Journal {
     }
 }
 
-/// One attempt line; `kind` names the report row, an empty `request` writes no request id.
-fn run(kind: &str, order: &str, request: &str, extra: &str) -> String {
-    let request = if request.is_empty() {
+/// `"name":"value",`, or nothing for an empty value.
+fn field(name: &str, value: &str) -> String {
+    if value.is_empty() {
         String::new()
     } else {
-        format!(r#""request_id":"{request}","#)
-    };
+        format!(r#""{name}":"{value}","#)
+    }
+}
+
+/// One attempt line; `kind` names the report row, `ids` is `(order, slice, request)`.
+fn run(kind: &str, (order, slice, request): (&str, &str, &str), extra: &str) -> String {
+    let ids = [
+        ("order_id", order),
+        ("slice_id", slice),
+        ("request_id", request),
+    ]
+    .map(|(name, value)| field(name, value))
+    .concat();
     format!(
-        r#"{{"kind":"{kind}","tier":"fast","account":"acc","offer":"acc/m1/a1","order_id":"{order}",{request}"model":"m1","attempt":1,"seconds":1.0,{extra}}}"#
+        r#"{{"kind":"{kind}","tier":"fast","account":"acc","offer":"acc/m1/a1",{ids}"model":"m1","attempt":1,"seconds":1.0,{extra}}}"#
     )
 }
 
 fn verdict(order: &str, verdict: &str, ts: u64, request: &str) -> String {
-    let request = if request.is_empty() {
-        String::new()
-    } else {
-        format!(r#","request_id":"{request}""#)
-    };
-    format!(r#"{{"order_id":"{order}","verdict":"{verdict}","by":"rev","ts":{ts}{request}}}"#)
+    let request = field("request_id", request);
+    format!(r#"{{"order_id":"{order}",{request}"verdict":"{verdict}","by":"rev","ts":{ts}}}"#)
 }
 
-const PASSED: &str = r#""pass":true,"winner":true"#;
+/// Passed its gate at this cost.
+fn passed(cost: u32) -> String {
+    format!(r#""pass":true,"winner":true,"cost":{cost}"#)
+}
 
-fn row(kind: &str, attempts: u64, landed: u64, rounds: f64, by_order_id: u64) -> Row {
-    (kind.to_owned(), attempts, landed, rounds, by_order_id)
+/// Failed its gate at this cost.
+fn failed(cost: u32) -> String {
+    format!(r#""pass":false,"winner":false,"cost":{cost}"#)
+}
+
+fn row(
+    kind: &str,
+    attempts: u64,
+    landed: u64,
+    cost: Option<f64>,
+    rounds: f64,
+    by_order_id: (u64, u64),
+) -> Row {
+    let kind = kind.to_owned();
+    (
+        kind,
+        attempts,
+        landed,
+        cost,
+        rounds,
+        by_order_id.0,
+        by_order_id.1,
+    )
 }
 
 #[test]
-fn requests_of_one_order_are_judged_apart() {
+fn cost_per_landed_piece_holds_every_attempt_at_it() {
     let journal = Journal::new(
         &[
-            run("act", "o-1", "req-1", PASSED),
-            run("rote", "o-1", "req-2", PASSED),
+            // refused by the review, then failed its gate, then landed
+            run("act", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("act", ("o-1", "s-1", "req-2"), &failed(2)),
+            run("act", ("o-1", "s-1", "req-3"), &passed(4)),
         ],
         &[
-            verdict("o-1", "LAND", 10, "req-1"),
-            verdict("o-1", "FIX", 20, "req-2"),
+            verdict("o-1", "FIX", 10, "req-1"),
+            verdict("o-1", "LAND", 20, "req-3"),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows, [row("act", 3, 1, Some(7.0), 2.0, (0, 0))], "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+#[test]
+fn the_piece_goes_to_the_row_that_landed_it_with_the_cost_of_all_rows() {
+    let journal = Journal::new(
+        &[
+            run("cheap", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("dear", ("o-1", "s-1", "req-2"), &passed(8)),
+            // a later attempt that nobody judged takes nothing over
+            run("late", ("o-1", "s-1", "req-3"), &passed(16)),
+        ],
+        &[
+            verdict("o-1", "FIX", 10, "req-1"),
+            verdict("o-1", "LAND", 20, "req-2"),
         ],
     );
     let (rows, stderr) = journal.report();
     assert_eq!(
         rows,
-        [row("act", 1, 1, 1.0, 0), row("rote", 1, 0, 1.0, 0)],
+        [
+            row("cheap", 1, 0, None, 0.0, (0, 0)),
+            row("dear", 1, 1, Some(25.0), 2.0, (0, 0)),
+            row("late", 1, 0, None, 0.0, (0, 0)),
+        ],
         "{stderr}"
     );
-    assert!(stderr.is_empty(), "{stderr}");
 }
 
 #[test]
-fn order_id_is_the_fallback_when_a_side_has_no_request_id() {
+fn slices_are_counted_apart_also_when_two_orders_name_one_alike() {
     let journal = Journal::new(
         &[
-            // old run, verdict that already names its request
-            run("act", "o-1", "", PASSED),
+            run("act", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("plan", ("o-1", "s-2", "req-2"), &passed(2)),
+            run("rote", ("o-2", "s-1", "req-3"), &passed(4)),
+        ],
+        &[
+            verdict("o-1", "LAND", 10, "req-1"),
+            verdict("o-1", "FIX", 20, "req-2"),
+            verdict("o-2", "LAND", 30, "req-3"),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(
+        rows,
+        [
+            row("act", 1, 1, Some(1.0), 1.0, (0, 0)),
+            row("plan", 1, 0, None, 1.0, (0, 0)),
+            row("rote", 1, 1, Some(4.0), 1.0, (0, 0)),
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn order_id_is_the_fallback_for_old_records_and_the_report_says_so() {
+    let journal = Journal::new(
+        &[
+            // old runs, verdict that already names its request
+            run("act", ("o-1", "", ""), &failed(1)),
+            run("act", ("o-1", "", ""), &passed(2)),
             // new run, verdict from before request ids
-            run("plan", "o-2", "req-2", PASSED),
+            run("plan", ("o-2", "s-2", "req-2"), &passed(4)),
             // both old
-            run("rote", "o-3", "", PASSED),
+            run("rote", ("o-3", "", ""), &passed(8)),
         ],
         &[
             verdict("o-1", "LAND", 10, "req-1"),
@@ -345,20 +431,20 @@ fn order_id_is_the_fallback_when_a_side_has_no_request_id() {
     assert_eq!(
         rows,
         [
-            row("act", 1, 1, 1.0, 1),
-            row("plan", 1, 1, 1.0, 1),
-            row("rote", 1, 1, 2.0, 2),
+            row("act", 2, 1, Some(3.0), 1.0, (1, 1)),
+            row("plan", 1, 1, Some(4.0), 1.0, (1, 0)),
+            row("rote", 1, 1, Some(8.0), 2.0, (2, 1)),
         ],
         "{stderr}"
     );
 }
 
 #[test]
-fn a_verdict_that_fits_several_requests_or_another_one_counts_nowhere() {
+fn a_verdict_that_fits_several_pieces_or_another_request_counts_nowhere() {
     let journal = Journal::new(
         &[
-            run("act", "o-1", "req-1", PASSED),
-            run("rote", "o-1", "req-2", PASSED),
+            run("act", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("rote", ("o-1", "s-2", "req-2"), &passed(2)),
         ],
         &[
             verdict("o-1", "LAND", 10, ""),
@@ -369,7 +455,10 @@ fn a_verdict_that_fits_several_requests_or_another_one_counts_nowhere() {
     let (rows, stderr) = journal.report();
     assert_eq!(
         rows,
-        [row("act", 1, 0, 0.0, 0), row("rote", 1, 0, 0.0, 0)],
+        [
+            row("act", 1, 0, None, 0.0, (0, 0)),
+            row("rote", 1, 0, None, 0.0, (0, 0)),
+        ],
         "{stderr}"
     );
     assert!(
@@ -379,27 +468,26 @@ fn a_verdict_that_fits_several_requests_or_another_one_counts_nowhere() {
 }
 
 #[test]
-fn a_request_killed_mid_run_is_not_hidden_by_another_request_of_its_order() {
+fn a_killed_attempt_is_counted_and_leaves_the_cost_of_its_piece_unknown() {
     let journal = Journal::new(
         &[
-            run("act", "o-1", "req-1", PASSED),
             run(
                 "act",
-                "o-1",
-                "req-2",
+                ("o-1", "s-1", "req-1"),
                 r#""pass":false,"winner":false,"inflight":true"#,
             ),
+            run("act", ("o-1", "s-1", "req-2"), &passed(2)),
         ],
-        &[],
+        &[verdict("o-1", "LAND", 10, "req-2")],
     );
-    let (rows, _) = journal.report();
-    assert_eq!(rows, [row("act", 2, 0, 0.0, 0)]);
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows, [row("act", 2, 1, None, 1.0, (0, 0))], "{stderr}");
 }
 
 #[test]
 fn an_outcome_line_among_the_verdicts_is_read_past() {
     let journal = Journal::new(
-        &[run("act", "o-1", "req-1", PASSED)],
+        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
         &[
             verdict("o-1", "LAND", 10, "req-1"),
             r#"{"version":1,"event":"outcome","request_id":"req-1","not_landed_reason":"the check was red","ts":20}"#
@@ -407,5 +495,5 @@ fn an_outcome_line_among_the_verdicts_is_read_past() {
         ],
     );
     let (rows, stderr) = journal.report();
-    assert_eq!(rows, [row("act", 1, 1, 1.0, 0)], "{stderr}");
+    assert_eq!(rows, [row("act", 1, 1, Some(1.0), 1.0, (0, 0))], "{stderr}");
 }

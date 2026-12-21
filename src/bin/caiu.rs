@@ -116,6 +116,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.landed_orders.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
                 r.verdicts_by_order_id.to_string(),
+                r.pieces_by_order_id.to_string(),
             ]
         })
         .collect();
@@ -134,7 +135,8 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "cost/landed",
                 "landed",
                 "rounds/order",
-                "by-order-id",
+                "verdicts-by-order-id",
+                "pieces-by-order-id",
             ],
             &table_rows
         )

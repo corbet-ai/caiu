@@ -13,28 +13,39 @@ events. The report gives attempts, the true first-pass rate (attempt 1 only),
 median seconds, cost per passed gate, and — joined with verdict events — cost
 per landed order and review rounds per order.
 
-A row is one `(kind, tier, offer)`. An order's verdicts, landed count, landed cost
-and review rounds count only in the row of its winning attempt (without a winner,
-of its first attempt that started), so an offer serving several kinds or tiers
+A row is one `(kind, tier, offer)`, so an offer serving several kinds or tiers
 keeps separate numbers.
 
-## Which run a verdict judges
+## Three ids
 
-A verdict judges the runs of one **request** (`request_id`) when both the runs and
-the verdict name it. Records from before request ids fall back to `order_id`, and
-the report says how often: `verdicts_by_order_id` in JSON, the `by-order-id`
-column in text.
+| Id | Means | Used for |
+|---|---|---|
+| `order_id` | what was asked for | the fallback for old records |
+| `slice_id` | one piece that lands | review rounds and cost per landed piece |
+| `request_id` | one attempt at the piece | joining a run and its verdict |
+
+The columns that say "order" (`landed_orders`, `cost_per_landed_order`,
+`review_rounds_per_order`) count **pieces**: a slice of an order, or the whole
+order for records without a `slice_id`.
+
+The cost of a landed piece is the cost of **all** attempts at it, the refused and
+failed ones included, on every offer. It is unknown (and left out of the mean)
+when any of them reported no cost or was killed. The piece, with its cost and
+rounds, belongs to the row of the request its latest verdict judged; without
+such a verdict, to the row of its last winning attempt. So an offer whose
+attempts another offer had to redo does not carry that cost in its own row.
+
+A verdict counts for the piece of the request it names. Else:
 
 | Verdict | Runs of its `order_id` | It counts for |
 |---|---|---|
-| names a request some run names | any | that request |
-| names a request no run names | some without a request id | those runs, by order id |
-| names no request | all without one, or all of one request | them, by order id |
-| anything else | several candidates, or only other requests | nothing; `caiu report` says how many on standard error |
+| names a request no run names | runs without a slice id, none with a request id | those, by order id |
+| names no request | one piece | that piece, by order id |
+| anything else | several pieces, or only other requests | nothing; `caiu report` says how many on standard error |
 
-So an "order" in `landed_orders`, `cost_per_landed_order` and
-`review_rounds_per_order` is one request where the records name one: the cost of a
-refused earlier request is not part of the landed cost of its repair.
+The report says when it used `order_id`: `verdicts_by_order_id` and
+`pieces_by_order_id` in JSON, the columns `verdicts-by-order-id` and
+`pieces-by-order-id` in text.
 
 ## CLI (`caiu report` and `caiu skip`)
 
@@ -50,7 +61,7 @@ current working directory. When no runs or results exist, `caiu report` prints
 
 Text mode renders left-aligned columns:
 
-`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `landed`, `rounds/order`, `by-order-id`
+`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`
 
 `--json` prints a JSON array of `SummaryRow` objects with `null` for unset
 optional metrics (`first_pass_rate`, `total_cost`, `cost_per_passed_gate`,
@@ -84,8 +95,8 @@ Records carry structured fields only, never free text.
 
 `runs.jsonl` lines are byte-compatible with the root `cai` workspace (`cai-u` /
 `cai-h`): field names, `serde` defaults, `skip_serializing_if` attributes and
-`snake_case` `ErrorKind` variants (including `"start_failed"`). `request_id` is
-new and written only when set.
+`snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id` and
+`request_id` are new, optional and written only when set.
 
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
 crate, which owns its shape and its file lock; outcome lines in it are read past.
