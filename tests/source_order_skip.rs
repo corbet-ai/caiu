@@ -414,3 +414,13 @@ fn a_try_that_fails_too_doubles_the_pause_up_to_a_day() {
     ];
     assert_eq!(until(&[10, 10, 10, 10 + HOUR], &after), Some(30_000 + HOUR));
 }
+
+#[test]
+fn a_named_wait_is_not_cut_short_by_a_later_failure() {
+    let limit = r#"{"ts":10,"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","seconds":1.0,"pass":false,"error":{"kind":"rate_limit","retry_after_secs":36000}}"#;
+    let later = r#"{"ts":11,"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","seconds":1.0,"pass":false,"error":{"kind":"timed_out"}}"#;
+    assert_eq!(
+        until(&[10, 10], &[limit.into(), later.into()]),
+        Some(36_010)
+    );
+}

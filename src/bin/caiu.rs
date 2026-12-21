@@ -205,6 +205,8 @@ fn run_report(args: ReportArgs) -> ExitCode {
         .map(|r| {
             let fp = match r.first_pass_rate {
                 Some(pct) => format!("{pct:.0}% ({}/{})", r.first_passes, r.first_attempts),
+                None if r.attempts == 0 && r.runs_in_flight > 0 => "N/A (in flight)".into(),
+                None if r.attempts == 0 => "N/A (never ended)".into(),
                 None if r.runs_not_judged > 0 => "N/A (not judged)".into(),
                 None => "N/A (retry only)".into(),
             };
@@ -218,7 +220,12 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.offer.clone(),
                 r.attempts.to_string(),
                 fp,
-                format!("{:.1}s", r.median_seconds),
+                // no run of the row has ended: there is no time to show
+                if r.attempts == 0 {
+                    "-".into()
+                } else {
+                    format!("{:.1}s", r.median_seconds)
+                },
                 fmt_cost(r.cost_per_passed_gate),
                 if r.cost_per_landed_when_started_here_incomplete {
                     format!(

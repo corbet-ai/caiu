@@ -1345,3 +1345,33 @@ fn a_run_without_an_end_is_running_within_its_limit_and_unknown_past_it() {
     let stderr = String::from_utf8(journal.run().stderr).unwrap();
     assert!(stderr.contains("2 run(s) never ended"), "{stderr}");
 }
+
+#[test]
+fn a_row_with_no_ended_run_shows_no_rate_and_no_time() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let open = |kind: &str, ts: u64| {
+        run(
+            kind,
+            ("o-1", kind, kind),
+            &format!(r#""ts":{ts},"pass":false,"inflight":true"#),
+        )
+    };
+    let journal = Journal::new(&[open("running", now), open("dead", 1)], &[]);
+    let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .arg("report")
+        .current_dir(journal.0.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    for (kind, rate) in [
+        ("running", "N/A (in flight)"),
+        ("dead", "N/A (never ended)"),
+    ] {
+        let line = text.lines().find(|line| line.starts_with(kind)).unwrap();
+        assert!(line.contains(rate), "{line}");
+        assert!(!line.contains("0.0s"), "{line}");
+    }
+}
