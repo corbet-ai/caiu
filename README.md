@@ -56,7 +56,9 @@ in no figure, so a cost it held is missing. `caiu skip` names such run lines
 too. Lines of the old form are counted: a run line with an `order_id` without
 `slice_id` and `request_id`, and an event line from before the three ids. An old
 run and an old verdict are read by order id; an old outcome proves no landing.
-`report::summarize_joined` returns all of this to a library caller.
+`report::summarize_joined` returns all of this to a library caller;
+`report::summarize_sources` does the same over several event files, for verdicts
+and outcomes kept apart.
 
 ## What it costs to start with an offer
 
@@ -84,13 +86,13 @@ landed.
 | `passed_unconfirmed_when_started_here` | open ones whose latest verdict is `LAND` with no outcome for that attempt | passed, landing not confirmed |
 | `cost_of_closed_pieces_started_here` | closed ones | the amount; shown also when nothing landed |
 | `cost_of_open_pieces_started_here` | open ones | what they have cost so far; in no cost per landed |
-| `pieces_cost_unknown_started_here` | open or closed | pieces in neither amount, because a run at them reported no cost or was killed |
+| `closed_pieces_cost_unknown_started_here`, `open_pieces_cost_unknown_started_here` | closed, open | pieces left out of the amounts and figures, because a run at them reported no cost or was killed |
 | `cost_per_landed_when_started_here` | closed ones | the amount divided by the landed ones; `null` when none landed |
 | `review_cost_per_landed_when_started_here` | closed ones | the reviews' part of that figure; `null` without a review run |
 | `disagreements_started_here` | all | pieces with a `FIX` beside a `LAND` or a landing on one request |
 
-A figure next to `pieces_cost_unknown_started_here` above zero is computed
-without those pieces.
+A figure next to `closed_pieces_cost_unknown_started_here` above zero is
+computed without those pieces.
 
 **Only an outcome the factory reported proves a landing.** A `LAND` verdict is a
 reviewer's word. A piece is landed when an outcome of one of its attempts carries
@@ -123,7 +125,7 @@ current working directory. When no runs or results exist, `caiu report` prints
 Text mode renders left-aligned columns:
 
 `kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `open`, `passed-unconfirmed`,
-`closed-cost`, `open-cost`, `cost-unknown`, `disagreements`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
+`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 

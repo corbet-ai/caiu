@@ -134,7 +134,8 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         "passed_unconfirmed_when_started_here",
         "cost_of_closed_pieces_started_here",
         "cost_of_open_pieces_started_here",
-        "pieces_cost_unknown_started_here",
+        "closed_pieces_cost_unknown_started_here",
+        "open_pieces_cost_unknown_started_here",
         "disagreements_started_here",
         "cost_per_landed_when_started_here",
         "review_cost_per_landed_when_started_here",
@@ -826,7 +827,8 @@ fn closed_pieces_given_up_ones_included_are_paid_by_the_landed_ones() {
     assert_eq!(plan["cost_of_closed_pieces_started_here"], 9.0);
     let rote = &rows[2];
     assert!(rote["cost_of_closed_pieces_started_here"].is_null());
-    assert_eq!(rote["pieces_cost_unknown_started_here"], 1);
+    assert_eq!(rote["closed_pieces_cost_unknown_started_here"], 1);
+    assert_eq!(rote["open_pieces_cost_unknown_started_here"], 0);
 }
 
 #[test]
@@ -913,4 +915,120 @@ fn old_and_broken_event_lines_are_counted_and_the_report_goes_on() {
     ] {
         assert!(stderr.contains(part), "missing {part:?} in {stderr}");
     }
+}
+
+#[test]
+fn a_verdict_and_an_outcome_say_the_same_in_either_order() {
+    let runs = [
+        run("refused", ("o-1", "s-1", "req-1"), &passed(1)),
+        run("overruled", ("o-2", "s-2", "req-2"), &passed(2)),
+    ];
+    let mut events = vec![
+        job_verdict("o-1", "s-1", "LAND", 10, "req-1"),
+        outcome("o-1", "s-1", "req-1", false),
+        job_verdict("o-2", "s-2", "FIX", 20, "req-2"),
+        outcome("o-2", "s-2", "req-2", true),
+    ];
+    let said = |events: &[String]| {
+        let rows = Journal::new(&runs, events).json();
+        [
+            "landed_orders",
+            "passed_unconfirmed_when_started_here",
+            "disagreements_started_here",
+        ]
+        .map(|name| column(&rows, name))
+    };
+    let one = said(&events);
+    events.reverse();
+    assert_eq!(one, said(&events));
+    let [landed, unconfirmed, disagreed] = one;
+    let of = |overruled: u64, refused: u64| {
+        vec![
+            ("overruled".to_owned(), overruled.into()),
+            ("refused".to_owned(), refused.into()),
+        ]
+    };
+    assert_eq!(landed, of(1, 0));
+    assert_eq!(unconfirmed, of(0, 0));
+    assert_eq!(disagreed, of(1, 0));
+}
+
+#[test]
+fn two_attempts_at_a_given_up_piece_are_closed_once_and_both_paid() {
+    let journal = Journal::new(
+        &[
+            run("act", ("o-1", "s-1", "req-1"), &failed(1)),
+            run("act", ("o-1", "s-1", "req-2"), &failed(2)),
+        ],
+        &[
+            outcome("o-1", "s-1", "req-1", false),
+            given_up("o-1", "s-1", "req-2"),
+        ],
+    );
+    let rows = journal.json();
+    assert_eq!(rows[0]["pieces_started_here"], 1);
+    assert_eq!(rows[0]["open_pieces_started_here"], 0);
+    assert_eq!(rows[0]["cost_of_closed_pieces_started_here"], 3.0);
+}
+
+#[test]
+fn a_landing_is_never_taken_back_by_a_later_line() {
+    let journal = Journal::new(
+        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
+        &[
+            outcome("o-1", "s-1", "req-1", true),
+            outcome("o-1", "s-1", "req-1", false),
+        ],
+    );
+    let rows = journal.json();
+    assert_eq!(rows[0]["landed_orders"], 1);
+    assert_eq!(rows[0]["cost_per_landed_when_started_here"], 1.0);
+}
+
+#[test]
+fn a_broken_last_run_line_without_a_newline_is_named_too() {
+    let journal = Journal::new(&[run("act", ("o-1", "s-1", "req-1"), &passed(1))], &[]);
+    let runs = journal.0.path().join("runs.jsonl");
+    let mut text = std::fs::read_to_string(&runs).unwrap();
+    text.push_str(r#"{"ts":9,"mod"#);
+    std::fs::write(&runs, text).unwrap();
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows.len(), 1, "{stderr}");
+    assert!(stderr.contains("runs.jsonl:2: broken line"), "{stderr}");
+}
+
+#[test]
+fn verdicts_and_outcomes_may_lie_in_two_files() {
+    let journal = Journal::new(
+        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
+        &[job_verdict("o-1", "s-1", "FIX", 10, "req-1")],
+    );
+    let dir = journal.0.path();
+    let outcomes = dir.join("outcomes.jsonl");
+    std::fs::write(
+        &outcomes,
+        format!("{}\n{{no\n", outcome("o-1", "s-1", "req-1", true)),
+    )
+    .unwrap();
+    let events = dir.join("events.jsonl");
+    let summary = caiu::report::summarize_sources(
+        &dir.join("runs.jsonl"),
+        &dir.join("none.jsonl"),
+        &[&events, &outcomes, &events],
+    )
+    .unwrap();
+    let row = &summary.rows[0];
+    assert_eq!(
+        (
+            row.landed_orders,
+            row.disagreements_started_here,
+            row.review_rounds_per_order
+        ),
+        (1, 1, 1.0)
+    );
+    assert_eq!(summary.broken_lines.len(), 1);
+    assert_eq!(
+        (&summary.broken_lines[0].path, summary.broken_lines[0].line),
+        (&outcomes, 2)
+    );
 }

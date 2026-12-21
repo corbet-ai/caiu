@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use caie::{Event, OutcomeEvent, VerdictEvent, load_events};
+use caie::{Event, OutcomeEvent, VerdictEvent, counting_outcomes, load_events, mark_disagreements};
 use serde::{Deserialize, Serialize};
 
 use crate::Step;
@@ -104,9 +104,11 @@ pub struct SummaryRow {
     pub cost_of_closed_pieces_started_here: Option<f64>,
     /// What the open pieces have cost so far; `None` as above.
     pub cost_of_open_pieces_started_here: Option<f64>,
-    /// Pieces, open or closed, in neither amount: a run at them reported no cost or was
-    /// killed.
-    pub pieces_cost_unknown_started_here: usize,
+    /// Closed pieces left out of the amount and of both figures, because a run at them
+    /// reported no cost or was killed.
+    pub closed_pieces_cost_unknown_started_here: usize,
+    /// Open pieces left out of what the open ones cost, for the same reason.
+    pub open_pieces_cost_unknown_started_here: usize,
     /// `cost_of_closed_pieces_started_here` divided by the number of those pieces that
     /// landed; `None` when none did.
     pub cost_per_landed_when_started_here: Option<f64>,
@@ -346,31 +348,59 @@ pub fn summarize_joined(
     results_path: &Path,
     events_path: &Path,
 ) -> Result<Summary> {
+    summarize_sources(runs_path, results_path, &[events_path])
+}
+
+/// [`summarize_joined`] over several event files, for verdicts and outcomes kept apart. They
+/// are read as one journal in the order given (a path named twice is read once): for one
+/// request the outcome of a later file counts over that of an earlier one.
+pub fn summarize_sources(
+    runs_path: &Path,
+    results_path: &Path,
+    event_paths: &[&Path],
+) -> Result<Summary> {
     let mut runs = load_entries(runs_path, results_path)?;
-    let mut events = Events::default();
-    for event in load_events(events_path)? {
+    let mut lines = Vec::new();
+    for (at, path) in event_paths.iter().enumerate() {
+        if event_paths[..at].contains(path) {
+            continue;
+        }
+        for event in load_events(path)? {
+            match event {
+                Event::Broken(broken) => runs.broken.push(BrokenLine {
+                    path: path.to_path_buf(),
+                    line: broken.line,
+                    reason: broken.reason,
+                }),
+                event => lines.push(event),
+            }
+        }
+    }
+    // `load_events` marks one file; a verdict and its outcome may lie in two.
+    mark_disagreements(&mut lines);
+    let mut events = Events {
+        outcomes: counting_outcomes(&lines).into_values().cloned().collect(),
+        ..Events::default()
+    };
+    for event in lines {
         match event {
             Event::Verdict(verdict) => events.verdicts.push(verdict),
             Event::OldVerdict(verdict) => {
                 events.old_form += 1;
                 events.verdicts.push(verdict);
             }
-            Event::Outcome(outcome) => events.outcomes.push(outcome),
             Event::OldOutcome(_) => events.old_form += 1,
-            Event::Broken(broken) => runs.broken.push(BrokenLine {
-                path: events_path.to_owned(),
-                line: broken.line,
-                reason: broken.reason,
-            }),
+            Event::Outcome(_) | Event::Broken(_) => {}
         }
     }
     Ok(aggregate(runs, &events))
 }
 
-/// What the events file holds.
+/// What the event files hold.
 #[derive(Default)]
 struct Events {
     verdicts: Vec<VerdictEvent>,
+    /// The one that counts for each request.
     outcomes: Vec<OutcomeEvent>,
     old_form: usize,
 }
@@ -398,8 +428,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         by_order_id: usize,
         /// The latest verdict.
         latest: Option<Judged>,
-        /// Requests the factory reported an outcome for, and whether the last one says
-        /// the slice is closed.
+        /// Requests the factory reported an outcome for, and whether the one that counts
+        /// closes the slice.
         reported: BTreeMap<String, bool>,
         /// The first landing by `(ts, request)`, whatever the order of the lines: the row
         /// of the attempt it names.
@@ -576,8 +606,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
             *unjoined_outcomes.entry(Unjoined::NeverStarted).or_default() += 1;
             continue;
         }
-        let closed = o.slice_closed == Some(true);
-        agg.reported.insert(o.request_id.clone(), closed);
+        agg.reported.insert(o.request_id.clone(), o.closes_slice());
         agg.disagreement |= o.disagreement;
         if o.landed_commit.is_some() {
             let at = (o.ts.unwrap_or(0), o.request_id.clone());
@@ -655,7 +684,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         disagreements: usize,
         closed_cost: Option<f64>,
         open_cost: Option<f64>,
-        cost_unknown: usize,
+        closed_cost_unknown: usize,
+        open_cost_unknown: usize,
         /// Landed pieces among those in `closed_cost`.
         landed_cost_known: usize,
         review_cost: f64,
@@ -695,7 +725,11 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         r.unconfirmed += usize::from(unconfirmed);
         r.disagreements += usize::from(agg.disagreement);
         let Some(cost) = agg.cost.filter(|_| !agg.cost_incomplete) else {
-            r.cost_unknown += 1;
+            if closed {
+                r.closed_cost_unknown += 1;
+            } else {
+                r.open_cost_unknown += 1;
+            }
             continue;
         };
         if closed {
@@ -738,7 +772,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 passed_unconfirmed_when_started_here: p.unconfirmed,
                 cost_of_closed_pieces_started_here: p.closed_cost,
                 cost_of_open_pieces_started_here: p.open_cost,
-                pieces_cost_unknown_started_here: p.cost_unknown,
+                closed_pieces_cost_unknown_started_here: p.closed_cost_unknown,
+                open_pieces_cost_unknown_started_here: p.open_cost_unknown,
                 cost_per_landed_when_started_here: p
                     .closed_cost
                     .filter(|_| p.landed_cost_known > 0)
