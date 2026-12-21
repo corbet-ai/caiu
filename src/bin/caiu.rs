@@ -6,7 +6,7 @@ use serde::Serialize;
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--json]\n  caiu skip [--runs PATH] [--results PATH] [--json] [--all]"
+        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--outcomes PATH] [--json]\n  caiu skip [--runs PATH] [--results PATH] [--json] [--all]"
     );
 }
 
@@ -14,6 +14,8 @@ struct ReportArgs {
     runs: PathBuf,
     results: PathBuf,
     events: PathBuf,
+    /// Outcomes kept apart from the verdicts.
+    outcomes: Option<PathBuf>,
     json: bool,
 }
 
@@ -38,6 +40,7 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
         runs: PathBuf::from("runs.jsonl"),
         results: PathBuf::from("results.jsonl"),
         events: PathBuf::from("events.jsonl"),
+        outcomes: None,
         json: false,
     };
 
@@ -50,6 +53,7 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
             "--runs" => parsed.runs = parse_flag_value(flag, inline, &mut args)?,
             "--results" => parsed.results = parse_flag_value(flag, inline, &mut args)?,
             "--events" => parsed.events = parse_flag_value(flag, inline, &mut args)?,
+            "--outcomes" => parsed.outcomes = Some(parse_flag_value(flag, inline, &mut args)?),
             "--json" if inline.is_none() => parsed.json = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -87,6 +91,12 @@ fn warn_left_out(summary: &report::Summary) {
             summary.old_form_events
         );
     }
+    if summary.conflicting_landings > 0 {
+        eprintln!(
+            "caiu: {} request(s) have landings with different commits; each counts as one landing",
+            summary.conflicting_landings
+        );
+    }
     let disagreements: usize = summary
         .rows
         .iter()
@@ -106,7 +116,9 @@ fn warn_left_out(summary: &report::Summary) {
 }
 
 fn run_report(args: ReportArgs) -> ExitCode {
-    let summary = match report::summarize_joined(&args.runs, &args.results, &args.events) {
+    let mut events = vec![args.events.as_path()];
+    events.extend(args.outcomes.as_deref());
+    let summary = match report::summarize_sources(&args.runs, &args.results, &events) {
         Ok(summary) => summary,
         Err(err) => {
             eprintln!("caiu: {err:#}");
@@ -161,7 +173,14 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fp,
                 format!("{:.1}s", r.median_seconds),
                 fmt_cost(r.cost_per_passed_gate),
-                fmt_cost(r.cost_per_landed_when_started_here),
+                if r.cost_per_landed_when_started_here_incomplete {
+                    format!(
+                        "{} (incomplete)",
+                        fmt_cost(r.cost_per_landed_when_started_here)
+                    )
+                } else {
+                    fmt_cost(r.cost_per_landed_when_started_here)
+                },
                 fmt_cost(r.review_cost_per_landed_when_started_here),
                 r.pieces_started_here.to_string(),
                 r.landed_when_started_here.to_string(),

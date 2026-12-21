@@ -5,7 +5,6 @@
 //! the harness reports none and are never invented. Records carry structured fields
 //! only, never free text.
 
-pub mod error;
 pub mod feedback;
 pub mod report;
 pub mod table;
@@ -15,6 +14,11 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+/// The error record of a run line. Its shape is `caih`'s.
+pub mod error {
+    pub use caih::{ErrorInfo, ErrorKind};
+}
 
 use crate::error::ErrorInfo;
 
@@ -215,5 +219,22 @@ mod tests {
 
         let parsed: RunRecord = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed, rec);
+    }
+
+    /// The journal's wire shape of an error, whatever `caih` does to its types.
+    #[test]
+    fn an_error_is_written_as_its_kind_and_a_number() {
+        for (info, wire) in [
+            (
+                ErrorInfo::unparsable(42),
+                serde_json::json!({"kind": "unparsable", "length": 42}),
+            ),
+            (
+                ErrorInfo::with_exit_code(ErrorKind::NonZeroExit, Some(2)),
+                serde_json::json!({"kind": "non_zero_exit", "exit_code": 2}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(info).unwrap(), wire);
+        }
     }
 }

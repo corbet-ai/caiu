@@ -138,6 +138,7 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         "open_pieces_cost_unknown_started_here",
         "disagreements_started_here",
         "cost_per_landed_when_started_here",
+        "cost_per_landed_when_started_here_incomplete",
         "review_cost_per_landed_when_started_here",
         "review_rounds_per_order",
         "runs_without_step",
@@ -1031,4 +1032,80 @@ fn verdicts_and_outcomes_may_lie_in_two_files() {
         (&summary.broken_lines[0].path, summary.broken_lines[0].line),
         (&outcomes, 2)
     );
+}
+
+#[test]
+fn unknown_costs_mark_the_figure_and_take_it_away_when_they_are_the_most() {
+    let killed = r#""pass":false,"inflight":true"#;
+    // Per row: one landed piece at 2, then this many given-up pieces of unknown cost.
+    let mut runs = Vec::new();
+    let mut events = Vec::new();
+    for (kind, unknown) in [("none", 0), ("one", 1), ("two", 2)] {
+        let order = format!("o-{kind}");
+        let request = format!("req-{kind}");
+        runs.push(run(kind, (&order, "s-0", &request), &passed(2)));
+        events.push(outcome(&order, "s-0", &request, true));
+        for n in 1..=unknown {
+            let (slice, request) = (format!("s-{n}"), format!("req-{kind}-{n}"));
+            runs.push(run(kind, (&order, &slice, &request), killed));
+            events.push(given_up(&order, &slice, &request));
+        }
+    }
+    let journal = Journal::new(&runs, &events);
+    let rows = journal.json();
+    let of = |name: &str| column(&rows, name);
+    let kinds = |a: serde_json::Value, b: serde_json::Value, c: serde_json::Value| {
+        vec![
+            ("none".to_owned(), a),
+            ("one".to_owned(), b),
+            ("two".to_owned(), c),
+        ]
+    };
+    assert_eq!(
+        of("cost_per_landed_when_started_here"),
+        kinds(2.0.into(), 2.0.into(), serde_json::Value::Null)
+    );
+    assert_eq!(
+        of("cost_per_landed_when_started_here_incomplete"),
+        kinds(false.into(), true.into(), true.into())
+    );
+    let text = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .arg("report")
+        .current_dir(journal.0.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("2.0000 (incomplete)"), "{text}");
+    assert!(text.contains("- (incomplete)"), "{text}");
+}
+
+#[test]
+fn two_landings_with_different_commits_are_one_piece_with_a_warning() {
+    let journal = Journal::new(
+        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
+        &[
+            outcome("o-1", "s-1", "req-1", true),
+            outcome("o-1", "s-1", "req-1", true).replace("3333", "4444"),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows, [row("act", 1, 1, Some(1.0), 0.0, (0, 0))], "{stderr}");
+    assert!(
+        stderr.contains("1 request(s) have landings with different commits"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_command_reads_outcomes_from_their_own_file() {
+    let journal = Journal::new(&[run("act", ("o-1", "s-1", "req-1"), &passed(1))], &[]);
+    let outcomes = outcome("o-1", "s-1", "req-1", true);
+    std::fs::write(journal.0.path().join("out.jsonl"), outcomes).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .args(["report", "--json", "--outcomes", "out.jsonl"])
+        .current_dir(journal.0.path())
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows[0]["landed_orders"], 1);
 }

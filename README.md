@@ -87,17 +87,19 @@ landed.
 | `cost_of_closed_pieces_started_here` | closed ones | the amount; shown also when nothing landed |
 | `cost_of_open_pieces_started_here` | open ones | what they have cost so far; in no cost per landed |
 | `closed_pieces_cost_unknown_started_here`, `open_pieces_cost_unknown_started_here` | closed, open | pieces left out of the amounts and figures, because a run at them reported no cost or was killed |
-| `cost_per_landed_when_started_here` | closed ones | the amount divided by the landed ones; `null` when none landed |
+| `cost_per_landed_when_started_here` | closed ones of known cost | their amount divided by the landed ones among them; `null` when none landed, or when fewer closed pieces have a known cost than an unknown one |
+| `cost_per_landed_when_started_here_incomplete` | closed ones | `true` when pieces of unknown cost are missing from the figure; do not rank offers without reading it |
 | `review_cost_per_landed_when_started_here` | closed ones | the reviews' part of that figure; `null` without a review run |
 | `disagreements_started_here` | all | pieces with a `FIX` beside a `LAND` or a landing on one request |
 
-A figure next to `closed_pieces_cost_unknown_started_here` above zero is
-computed without those pieces.
+A piece of unknown cost is in neither the sum nor the number of landed pieces:
+no cost is guessed. In text the figure then reads `(incomplete)`.
 
 **Only an outcome the factory reported proves a landing.** A `LAND` verdict is a
 reviewer's word. A piece is landed when an outcome of one of its attempts carries
 a `landed_commit`, whatever the verdicts say; a recorded landing is never taken
-back. With several, the first by time (then request id) says which row landed it,
+back. Reports of one request that name different commits are one landing, and
+the report warns. Which report counts for a request is `caie`'s rule. With several, the first by time (then request id) says which row landed it,
 whatever the order of the lines.
 
 ## Steps
@@ -114,12 +116,13 @@ many on standard error.
 
 ```sh
 caiu --version
-caiu report [--runs PATH] [--results PATH] [--events PATH] [--json]
+caiu report [--runs PATH] [--results PATH] [--events PATH] [--outcomes PATH] [--json]
 caiu skip [--runs PATH] [--results PATH] [--json] [--all]
 ```
 
 Default paths are `runs.jsonl`, `results.jsonl`, and `events.jsonl` in the
-current working directory. When no runs or results exist, `caiu report` prints
+current working directory. `--outcomes` names a second event file, for outcomes
+kept apart from the verdicts; there is no default. When no runs or results exist, `caiu report` prints
 `no runs recorded` and exits `0` (or `[]` with `--json`).
 
 Text mode renders left-aligned columns:
@@ -168,10 +171,11 @@ Records carry structured fields only, never free text.
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
 crate, which owns its shape and its file lock.
 
-## Vendored contracts
+## What comes from sibling crates
 
-`src/error.rs` (`ErrorKind`, `ErrorInfo`) is still a local copy of a wire contract
-whose home is `caih`.
+`ErrorKind` and `ErrorInfo` of a run line are
+[`caih`](https://git.corbet.ch/corbet-ai/caih)'s (also at `caiu::error`), and
+`events.jsonl` is [`caie`](https://git.corbet.ch/corbet-ai/caie)'s.
 
 Not here: no optimiser, no dynamic ranking, no credential storage, no background
 polling daemon.

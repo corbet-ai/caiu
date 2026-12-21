@@ -110,8 +110,12 @@ pub struct SummaryRow {
     /// Open pieces left out of what the open ones cost, for the same reason.
     pub open_pieces_cost_unknown_started_here: usize,
     /// `cost_of_closed_pieces_started_here` divided by the number of those pieces that
-    /// landed; `None` when none did.
+    /// landed. `None` when none did, and when fewer closed pieces have a known cost than
+    /// an unknown one.
     pub cost_per_landed_when_started_here: Option<f64>,
+    /// Closed pieces are missing from that figure because their cost is unknown: do not
+    /// rank offers by it without reading this.
+    pub cost_per_landed_when_started_here_incomplete: bool,
     /// The part of that figure that review runs cost; `None` when the journal holds no
     /// review run of any closed piece.
     pub review_cost_per_landed_when_started_here: Option<f64>,
@@ -146,6 +150,8 @@ pub struct Summary {
     pub old_form_events: usize,
     /// Lines of any of the journals that could not be read: they are in no figure.
     pub broken_lines: Vec<BrokenLine>,
+    /// Requests with landing reports that name different commits. Each is one landing.
+    pub conflicting_landings: usize,
 }
 
 /// Why a verdict or an outcome counts in no row.
@@ -378,6 +384,18 @@ pub fn summarize_sources(
     }
     // `load_events` marks one file; a verdict and its outcome may lie in two.
     mark_disagreements(&mut lines);
+    let mut commits: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for event in &lines {
+        if let Event::Outcome(outcome) = event
+            && let Some(commit) = &outcome.landed_commit
+        {
+            commits
+                .entry(&outcome.request_id)
+                .or_default()
+                .insert(commit);
+        }
+    }
+    let conflicting_landings = commits.values().filter(|c| c.len() > 1).count();
     let mut events = Events {
         outcomes: counting_outcomes(&lines).into_values().cloned().collect(),
         ..Events::default()
@@ -393,7 +411,10 @@ pub fn summarize_sources(
             Event::Outcome(_) | Event::Broken(_) => {}
         }
     }
-    Ok(aggregate(runs, &events))
+    Ok(Summary {
+        conflicting_landings,
+        ..aggregate(runs, &events)
+    })
 }
 
 /// What the event files hold.
@@ -688,6 +709,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         open_cost_unknown: usize,
         /// Landed pieces among those in `closed_cost`.
         landed_cost_known: usize,
+        closed_cost_known: usize,
         review_cost: f64,
         reviewed: bool,
     }
@@ -734,6 +756,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         };
         if closed {
             *r.closed_cost.get_or_insert(0.0) += cost;
+            r.closed_cost_known += 1;
             r.landed_cost_known += usize::from(landed);
             r.review_cost += agg.review_cost.unwrap_or(0.0);
             r.reviewed |= agg.review_cost.is_some();
@@ -747,6 +770,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         .map(|(row, acc)| {
             let p = by_row.get(&row).copied().unwrap_or_default();
             let (kind, tier, offer) = row;
+            // An offer whose costs are mostly unknown must not look cheap: no figure then.
+            let figured = p.landed_cost_known > 0 && p.closed_cost_known >= p.closed_cost_unknown;
             SummaryRow {
                 kind,
                 tier,
@@ -776,9 +801,10 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 open_pieces_cost_unknown_started_here: p.open_cost_unknown,
                 cost_per_landed_when_started_here: p
                     .closed_cost
-                    .filter(|_| p.landed_cost_known > 0)
+                    .filter(|_| figured)
                     .map(|cost| cost / p.landed_cost_known as f64),
-                review_cost_per_landed_when_started_here: (p.reviewed && p.landed_cost_known > 0)
+                cost_per_landed_when_started_here_incomplete: p.closed_cost_unknown > 0,
+                review_cost_per_landed_when_started_here: (p.reviewed && figured)
                     .then(|| p.review_cost / p.landed_cost_known as f64),
                 disagreements_started_here: p.disagreements,
                 review_rounds_per_order: if p.started > 0 {
@@ -800,6 +826,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         old_form_runs: runs.old_form,
         old_form_events: events.old_form,
         broken_lines: runs.broken,
+        conflicting_landings: 0,
     }
 }
 
