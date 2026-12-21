@@ -25,6 +25,9 @@ One JSON line per attempt in the journal. Tokens and cost are reported by the
 harness or are `null` when it reports none — never invented. Records carry
 structured fields only, never free text.
 
+Not here: no optimiser, no dynamic ranking, no credential storage, no background
+polling daemon.
+
 ## Build and checks
 
 ```sh

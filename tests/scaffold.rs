@@ -24,3 +24,17 @@ fn crate_doc_contract_present() {
         "crate doc must state that token and cost are never invented"
     );
 }
+
+#[test]
+fn no_args_prints_usage_and_exits_2() {
+    let output = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .output()
+        .expect("caiu binary runs");
+    assert_eq!(output.status.code(), Some(2), "no args must exit 2");
+    assert!(output.stdout.is_empty(), "no args must not write to stdout");
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(
+        stderr.contains("Usage:"),
+        "no args must print usage to stderr, got: {stderr}"
+    );
+}

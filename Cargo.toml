@@ -3,6 +3,7 @@ name = "caiu"
 version = "0.1.0"
 edition = "2024"
 description = "caiu: Usage for the cai family — run journal and first-pass reporting per kind, tier and offer"
+repository = "https://git.corbet.ch/corbet-ai/caiu"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 publish = false
 
