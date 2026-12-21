@@ -102,7 +102,7 @@ landed.
 | `cost_per_landed_when_started_here` | closed ones of known cost | their amount divided by the landed ones among them; `null` when none landed, or when fewer closed pieces have a known cost than an unknown one |
 | `cost_per_landed_when_started_here_incomplete` | closed ones | `true` when pieces of unknown cost are missing from the figure; do not rank offers without reading it |
 | `review_cost_per_landed_when_started_here` | closed ones | the reviews' part of that figure; `null` without a review run |
-| `disagreements_started_here` | all | pieces with a `FIX` beside a `LAND` or a landing on one request |
+| `disagreements_started_here` | all | pieces with a `FIX` beside a `LAND` or a landing on one request that has an outcome; two verdicts alone are not counted |
 | `review_rounds_per_order` | all | bound verdicts per piece |
 | `unbound_verdicts` | all | verdicts bound to no commit range; in no other figure |
 

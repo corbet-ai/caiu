@@ -126,7 +126,8 @@ pub struct SummaryRow {
     /// The part of that figure that review runs cost; `None` when the journal holds no
     /// review run of any closed piece.
     pub review_cost_per_landed_when_started_here: Option<f64>,
-    /// Pieces where a `FIX` stands beside a `LAND` or a landing on one request.
+    /// Pieces where a `FIX` stands beside a `LAND` or a landing on one request that has an
+    /// outcome: the mark is the outcome's, so two verdicts alone are not counted.
     pub disagreements_started_here: usize,
     /// Bound verdicts (LAND + FIX) per piece started here.
     pub review_rounds_per_order: f64,
