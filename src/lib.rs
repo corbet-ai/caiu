@@ -112,6 +112,10 @@ pub struct RunRecord {
     /// completed line of the same `(order_id, attempt)` and never double-counts it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inflight: bool,
+    /// The most the whole run may take, its gate included, in seconds from `ts`. On the
+    /// in-flight line it tells a run that is still going from one that will never end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit_secs: Option<u64>,
 }
 
 /// Lock file serializing concurrent journal appends (fifty `cai run` processes share one
@@ -196,6 +200,7 @@ mod tests {
             gate_exit_code: None,
             error: Some(ErrorInfo::new(ErrorKind::StartFailed)),
             inflight: false,
+            time_limit_secs: None,
         };
         append(&journal, &rec).unwrap();
         assert!(dir.path().join("nested").join("runs.jsonl.lock").exists());

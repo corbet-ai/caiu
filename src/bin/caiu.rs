@@ -177,6 +177,10 @@ fn run_report(args: ReportArgs) -> ExitCode {
         );
     }
     let rows = summary.rows;
+    let unknown: usize = rows.iter().map(|r| r.runs_unknown).sum();
+    if unknown > 0 {
+        eprintln!("caiu: {unknown} run(s) never ended and are past their time limit");
+    }
 
     if args.json {
         match serde_json::to_string_pretty(&rows) {
@@ -245,6 +249,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.runs_without_step.to_string(),
                 r.runs_not_judged.to_string(),
                 r.runs_in_flight.to_string(),
+                r.runs_unknown.to_string(),
             ]
         })
         .collect();
@@ -281,6 +286,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "no-step",
                 "not-judged",
                 "in-flight",
+                "unknown",
             ],
             &table_rows
         )

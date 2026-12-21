@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use caie::{Event, OutcomeEvent, VerdictEvent, counting_outcomes, load_events, mark_disagreements};
@@ -68,6 +69,8 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub(crate) inflight: bool,
     #[serde(default)]
+    pub(crate) time_limit_secs: Option<u64>,
+    #[serde(default)]
     pub(crate) error: Option<serde_json::Value>,
 }
 
@@ -90,10 +93,13 @@ pub struct SummaryRow {
     /// Finished runs of a step without a gate, an error or a pass: in `attempts`, the
     /// median and the costs, in neither side of the first-pass rate.
     pub runs_not_judged: usize,
-    /// Runs with no line saying they ended: running, or killed with their `cai`. They are in
-    /// none of the figures of the row's own runs; a piece they belong to is open and its cost
-    /// unknown.
+    /// Runs with no line saying they ended and still within their time limit: taken to be
+    /// running. Like the unknown ones they are in none of the figures of the row's own runs;
+    /// a piece they belong to has an unknown cost.
     pub runs_in_flight: usize,
+    /// Runs with no line saying they ended and older than their time limit: nobody knows how
+    /// they ended. A crash shows here.
+    pub runs_unknown: usize,
     pub median_seconds: f64,
     /// Sum of reported costs (`null` costs contribute nothing and are counted separately).
     pub total_cost: Option<f64>,
@@ -368,6 +374,14 @@ pub(crate) fn is_judged(e: &Entry) -> bool {
     e.pass || e.step.is_none() || e.gate.is_some() || e.error.is_some()
 }
 
+/// After this long a run without an end, whose line names no time limit, is not running.
+pub const UNNAMED_TIME_LIMIT_SECS: u64 = 86_400;
+
+/// Whether an unfinished run is older than it may get: it will not end any more.
+fn is_overdue(e: &Entry, now: u64) -> bool {
+    now.saturating_sub(e.ts) > e.time_limit_secs.unwrap_or(UNNAMED_TIME_LIMIT_SECS)
+}
+
 pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
     let kind = e
         .kind
@@ -426,9 +440,24 @@ pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs
         .filter(|e| !e.inflight && !is_start_failed(e))
         .filter_map(attempt_key)
         .collect();
+    // A start that failed after its intent line ends that line too. Only a later one does:
+    // an earlier one is another candidate's.
+    let mut failed_later = std::collections::HashSet::new();
+    let mut ended = vec![false; raw_entries.len()];
+    for (at, e) in raw_entries.iter().enumerate().rev() {
+        let Some(key) = attempt_key(e) else {
+            continue;
+        };
+        if e.inflight {
+            ended[at] = has_completed.contains(&key) || failed_later.contains(&key);
+        } else if is_start_failed(e) {
+            failed_later.insert(key);
+        }
+    }
     runs.entries = raw_entries
         .into_iter()
-        .filter(|e| !(e.inflight && attempt_key(e).is_some_and(|k| has_completed.contains(&k))))
+        .zip(ended)
+        .filter_map(|(e, ended)| (!ended).then_some(e))
         .collect();
     Ok(runs)
 }
@@ -548,6 +577,9 @@ struct Events {
 
 fn aggregate(runs: Runs, events: &Events) -> Summary {
     let entries = runs.entries;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
     /// One build attempt at a piece: where a verdict that names it counts.
     struct Request {
         piece: Piece,
@@ -788,6 +820,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         first_passes: usize,
         not_judged: usize,
         in_flight: usize,
+        unknown: usize,
         secs: Vec<f64>,
         cost_sum: f64,
         cost_known: usize,
@@ -811,7 +844,11 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         slot.account = account;
         slot.model = e.model.clone();
         if e.inflight {
-            slot.in_flight += 1;
+            if is_overdue(&e, now) {
+                slot.unknown += 1;
+            } else {
+                slot.in_flight += 1;
+            }
             continue;
         }
         slot.total_runs += 1;
@@ -941,6 +978,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                     .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
                 runs_not_judged: acc.not_judged,
                 runs_in_flight: acc.in_flight,
+                runs_unknown: acc.unknown,
                 median_seconds: median(acc.secs),
                 total_cost: (acc.cost_known > 0).then_some(acc.cost_sum),
                 cost_known_attempts: acc.cost_known,
@@ -1194,7 +1232,7 @@ mod step2b_tests {
             "candidate 2's unfinished line must survive start_failed on candidate 1: {rows:?}"
         );
         assert_eq!(rows[0].offer, "acc2/m2/a2");
-        assert_eq!((rows[0].attempts, rows[0].runs_in_flight), (0, 1));
+        assert_eq!((rows[0].attempts, rows[0].runs_unknown), (0, 1));
     }
 
     #[test]

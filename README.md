@@ -136,9 +136,14 @@ and the costs, not in the first-pass rate; for `caiu skip` it is an answer and
 ends a failure streak. `runs_not_judged` says how many of a row's runs these
 are. Records without a step count as before.
 
-A run with no line saying it ended is running, or was killed with its `cai`. It
-is in none of a row's own figures; `runs_in_flight` says how many there are. The
-piece it belongs to is open, with a cost that is not known.
+A run with no line saying it ended is in none of a row's own figures, neither
+the first-pass rate nor the streak. It is taken to be running while it is younger
+than its `time_limit_secs` (the whole run, gate included, counted from `ts`), and
+`runs_in_flight` says how many such there are. Past it the run is **unknown**:
+`runs_unknown` counts it and `caiu report` says so on standard error, so a crash
+is not hidden. A line that names no limit is taken to be running for a day
+(`UNNAMED_TIME_LIMIT_SECS = 86400`). Either way the piece it belongs to has a
+cost that is not known.
 
 ## CLI (`caiu report` and `caiu skip`)
 
@@ -158,7 +163,7 @@ twice, however its path is spelt, is read once. When no runs or results exist, `
 Text mode renders left-aligned columns:
 
 `kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `costed-landed`, `open`, `passed-unconfirmed`,
-`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`, `not-judged`, `in-flight`
+`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`, `not-judged`, `in-flight`, `unknown`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 
@@ -206,7 +211,8 @@ Records carry structured fields only, never free text.
 `runs.jsonl` lines are byte-compatible with the root `cai` workspace (`cai-u` /
 `cai-h`): field names, `serde` defaults, `skip_serializing_if` attributes and
 `snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id`,
-`request_id`, `step` and `reviews` are new, optional and written only when set.
+`request_id`, `step`, `reviews` and `time_limit_secs` are new, optional and
+written only when set.
 
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
 crate, which owns its shape and its file lock.

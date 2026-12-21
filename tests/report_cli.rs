@@ -690,7 +690,8 @@ fn an_unfinished_attempt_is_no_attempt_yet_and_leaves_the_cost_of_its_piece_unkn
     );
     let (rows, stderr) = journal.report();
     assert_eq!(rows, [row("act", 1, 1, None, 1.0, (0, 0))], "{stderr}");
-    assert_eq!(column(&journal.json(), "runs_in_flight")[0].1, 1);
+    // no time and no limit on the line: long past any run
+    assert_eq!(column(&journal.json(), "runs_unknown")[0].1, 1);
 }
 
 #[test]
@@ -916,7 +917,7 @@ fn a_review_line_does_not_stand_in_for_a_killed_build_with_the_same_ids() {
     let rows = journal.json();
     // the review is an attempt, the unfinished build beside it is not dropped by it
     assert_eq!(rows[0]["attempts"], 1);
-    assert_eq!(rows[0]["runs_in_flight"], 1);
+    assert_eq!(rows[0]["runs_unknown"], 1);
     assert_eq!(rows[0]["landed_orders"], 1);
 }
 
@@ -1307,5 +1308,40 @@ fn a_finished_job_nobody_judged_is_no_failed_first_attempt() {
     assert_eq!(offer["first_attempts"], 2);
     assert_eq!(row["first_attempts"], 2);
     assert_eq!(row["runs_not_judged"], 1);
-    assert_eq!(row["runs_in_flight"], 1);
+    assert_eq!(row["runs_unknown"], 1);
+}
+
+#[test]
+fn a_run_without_an_end_is_running_within_its_limit_and_unknown_past_it() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let open = |request: &str, age: u64, limit: &str| {
+        run(
+            "act",
+            ("o-1", request, request),
+            &format!(r#""ts":{},"pass":false,"inflight":true{limit}"#, now - age),
+        )
+    };
+    let start_failed = r#""pass":false,"error":{"kind":"start_failed"}"#;
+    let journal = Journal::new(
+        &[
+            open("r-1", 100, r#","time_limit_secs":900"#),
+            open("r-2", 1000, r#","time_limit_secs":900"#),
+            open("r-3", 100, ""),
+            open("r-4", 90_000, ""),
+            // a start that failed after its intent line: ended, neither of the two
+            open("r-5", 1000, r#","time_limit_secs":900"#),
+            run("act", ("o-1", "r-5", "r-5"), start_failed),
+        ],
+        &[],
+    );
+    let rows = journal.json();
+    assert_eq!(rows[0]["runs_in_flight"], 2, "{rows:?}");
+    assert_eq!(rows[0]["runs_unknown"], 2, "{rows:?}");
+    assert_eq!(rows[0]["attempts"], 0);
+    assert_eq!(rows[0]["first_attempts"], 0);
+    let stderr = String::from_utf8(journal.run().stderr).unwrap();
+    assert!(stderr.contains("2 run(s) never ended"), "{stderr}");
 }
