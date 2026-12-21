@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use caiu::feedback::{SKIP_AFTER_CONSECUTIVE_FAILURES, feedback};
+use caiu::feedback::{SKIP_AFTER_CONSECUTIVE_FAILURES, SKIP_PAUSE_SECONDS, feedback};
 use caiu::report::summarize;
 
 #[test]
@@ -12,19 +12,19 @@ fn three_trailing_first_attempt_failures_interleaved_triggers_skip() {
     std::fs::write(
         &runs,
         concat!(
-            r#"{"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-1","model":"m1","attempt":1,"pass":true,"seconds":2.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-1","model":"m1","attempt":1,"pass":true,"seconds":2.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-2","model":"m2","attempt":1,"pass":true,"seconds":1.5}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-2","model":"m2","attempt":1,"pass":true,"seconds":1.5}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"seconds":3.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":3.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-4","model":"m2","attempt":1,"pass":true,"seconds":1.2}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-4","model":"m2","attempt":1,"pass":true,"seconds":1.2}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-5","model":"m1","attempt":1,"pass":false,"seconds":3.1}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-5","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":3.1}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-6","model":"m2","attempt":1,"pass":false,"seconds":1.4}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"go","offer":"go/m2/k2","order_id":"o-6","model":"m2","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.4}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-7","model":"m1","attempt":1,"pass":false,"seconds":3.2}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"free","offer":"free/m1/k1","order_id":"o-7","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":3.2}"#,
             "\n",
         ),
     )
@@ -76,13 +76,13 @@ fn start_failed_and_collapsed_inflight_lines_do_not_inflate_streak() {
     std::fs::write(
         &runs,
         concat!(
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"inflight":true,"pass":false,"seconds":0.0,"cost":null,"winner":false}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"inflight":true,"pass":false,"seconds":0.0,"cost":null,"winner":false}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":2.0,"cost":null,"winner":false}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":2.0,"cost":null,"winner":false}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":1,"pass":false,"seconds":0.0,"cost":null,"winner":false,"error":{"kind":"start_failed"}}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":1,"pass":false,"seconds":0.0,"cost":null,"winner":false,"error":{"kind":"start_failed"}}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"seconds":2.5,"cost":null,"winner":false}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":2.5,"cost":null,"winner":false}"#,
             "\n",
         ),
     )
@@ -106,15 +106,15 @@ fn retry_attempt_failures_never_count_toward_streak() {
     std::fs::write(
         &runs,
         concat!(
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":2,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":2,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":2,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":2,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"deep","account":"acc2","offer":"acc2/m2/a2","order_id":"o-3","model":"m2","attempt":2,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"deep","account":"acc2","offer":"acc2/m2/a2","order_id":"o-3","model":"m2","attempt":2,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
         ),
     )
@@ -156,13 +156,13 @@ fn skip_cli_empty_and_live_and_json_and_all() {
     std::fs::write(
         &runs,
         concat!(
-            r#"{"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"alive","offer":"alive/m2/k2","order_id":"o-2","model":"m2","attempt":1,"pass":true,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"alive","offer":"alive/m2/k2","order_id":"o-2","model":"m2","attempt":1,"pass":true,"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-3","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
-            r#"{"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-4","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
+            r#"{"ts":4000000000,"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-4","model":"m1","attempt":1,"pass":false,"error":{"kind":"timed_out"},"seconds":1.0}"#,
             "\n",
         ),
     )
@@ -237,7 +237,7 @@ fn skip_cli_empty_and_live_and_json_and_all() {
             use std::io::Write;
             writeln!(
                 f,
-                r#"{{"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-5","model":"m1","attempt":1,"pass":true,"seconds":1.0}}"#
+                r#"{{"ts":4000000000,"kind":"act","tier":"fast","account":"dead","offer":"dead/m1/k1","order_id":"o-5","model":"m1","attempt":1,"pass":true,"seconds":1.0}}"#
             )
         })
         .unwrap();
@@ -256,4 +256,112 @@ fn skip_cli_empty_and_live_and_json_and_all() {
         String::from_utf8(recovered_out.stdout).unwrap().trim(),
         "no offers to skip"
     );
+}
+
+/// One ended attempt of the offer `a/m/1`, `ago` seconds old.
+fn line(ago: u64, attempt: u8, extra: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    format!(
+        r#"{{"ts":{},"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","attempt":{attempt},"seconds":1.0,{extra}}}"#,
+        now - ago
+    )
+}
+
+fn failure(kind: &str) -> String {
+    format!(r#""pass":false,"error":{{"kind":"{kind}"}}"#)
+}
+
+/// The streak and whether the offer is skipped, for these lines.
+fn streak(lines: &[String]) -> (usize, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs.jsonl");
+    std::fs::write(&runs, format!("{}\n", lines.join("\n"))).unwrap();
+    let rows = feedback(&runs, &dir.path().join("none.jsonl")).unwrap();
+    rows.first().map_or((0, false), |row| {
+        (row.consecutive_first_attempt_failures, row.should_skip())
+    })
+}
+
+#[test]
+fn only_failures_of_the_offer_make_the_streak() {
+    for kind in [
+        "timed_out",
+        "rate_limit",
+        "payment_required",
+        "quota_exceeded",
+        "auth_error",
+        "network_error",
+        "harness_error",
+        "non_zero_exit",
+        "unparsable",
+    ] {
+        let lines = [(); 3].map(|()| line(10, 1, &failure(kind)));
+        assert_eq!(streak(&lines), (3, true), "{kind}");
+    }
+    // ours, or not to be told: they neither count nor end a streak
+    for kind in [
+        "unsupported",
+        "killed_by_signal",
+        "observer_task_failed",
+        "a_kind_added_later",
+    ] {
+        let mut lines = vec![line(10, 1, &failure("timed_out"))];
+        lines.extend((0..3).map(|_| line(9, 1, &failure(kind))));
+        assert_eq!(streak(&lines), (1, false), "{kind}");
+    }
+}
+
+#[test]
+fn an_answer_ends_the_streak_whatever_the_check_said() {
+    for answered in [
+        r#""pass":true"#.to_owned(),
+        // a finished job: no gate here
+        r#""step":"build","pass":false"#.to_owned(),
+        r#""pass":false,"gate":"fail""#.to_owned(),
+        failure("gate_timed_out"),
+        failure("gate_start_failed"),
+    ] {
+        for attempt in [1, 2] {
+            let mut lines = [(); 3]
+                .map(|()| line(10, 1, &failure("timed_out")))
+                .to_vec();
+            lines.push(line(5, attempt, &answered));
+            assert_eq!(streak(&lines), (0, false), "{answered} at {attempt}");
+        }
+    }
+}
+
+#[test]
+fn a_run_that_has_not_ended_counts_nowhere() {
+    let running = r#""pass":false,"inflight":true"#;
+    let lines = [(); 3].map(|()| line(10, 1, running));
+    assert_eq!(streak(&lines), (0, false));
+}
+
+#[test]
+fn a_dropped_offer_gets_a_try_after_the_pause() {
+    let old = [(); 3].map(|()| line(SKIP_PAUSE_SECONDS + 60, 1, &failure("timed_out")));
+    assert_eq!(streak(&old), (3, false), "the pause is over");
+
+    // the try fails, at whatever attempt it was made: a new pause
+    for attempt in [1, 2] {
+        let mut lines = old.to_vec();
+        lines.push(line(5, attempt, &failure("timed_out")));
+        assert!(streak(&lines).1, "attempt {attempt}");
+    }
+    // the try answers: the drop is over
+    let mut lines = old.to_vec();
+    lines.push(line(5, 1, r#""pass":true"#));
+    assert_eq!(streak(&lines), (0, false));
+
+    // a failure that names a longer wait is waited for
+    let waited = format!(
+        r#""pass":false,"error":{{"kind":"rate_limit","retry_after_secs":{}}}"#,
+        3 * SKIP_PAUSE_SECONDS
+    );
+    let lines = [(); 3].map(|()| line(SKIP_PAUSE_SECONDS + 60, 1, &waited));
+    assert_eq!(streak(&lines), (3, true));
 }

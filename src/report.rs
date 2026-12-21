@@ -25,6 +25,7 @@ use caie::{Event, OutcomeEvent, VerdictEvent, counting_outcomes, load_events, ma
 use serde::{Deserialize, Serialize};
 
 use crate::Step;
+use crate::error::ErrorKind;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
@@ -89,6 +90,10 @@ pub struct SummaryRow {
     /// Finished runs of a step without a gate, an error or a pass: in `attempts`, the
     /// median and the costs, in neither side of the first-pass rate.
     pub runs_not_judged: usize,
+    /// Runs with no line saying they ended: running, or killed with their `cai`. They are in
+    /// none of the figures of the row's own runs; a piece they belong to is open and its cost
+    /// unknown.
+    pub runs_in_flight: usize,
     pub median_seconds: f64,
     /// Sum of reported costs (`null` costs contribute nothing and are counted separately).
     pub total_cost: Option<f64>,
@@ -301,12 +306,66 @@ pub(crate) fn is_start_failed(e: &Entry) -> bool {
         == Some("start_failed")
 }
 
+/// What a run that has ended says about whether its offer answers at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// It gave an answer; what the answer was worth is for the gate and the first-pass rate.
+    Given,
+    /// It gave none, and that lies with the offer.
+    Failed,
+    /// No answer, for a reason of ours, or one that cannot be told: it says nothing.
+    Unknown,
+}
+
+pub(crate) fn answer(e: &Entry) -> Answer {
+    if e.pass {
+        return Answer::Given;
+    }
+    let Some(error) = &e.error else {
+        return Answer::Given;
+    };
+    let kind = error
+        .get("kind")
+        .and_then(|kind| serde_json::from_value::<ErrorKind>(kind.clone()).ok());
+    match kind {
+        Some(
+            ErrorKind::TimedOut
+            | ErrorKind::RateLimit
+            | ErrorKind::PaymentRequired
+            | ErrorKind::QuotaExceeded
+            | ErrorKind::AuthError
+            | ErrorKind::NetworkError
+            | ErrorKind::HarnessError
+            | ErrorKind::NonZeroExit
+            | ErrorKind::Unparsable,
+        ) => Answer::Failed,
+        // The check failed, not the offer.
+        Some(ErrorKind::GateFailed | ErrorKind::GateTimedOut | ErrorKind::GateStartFailed) => {
+            Answer::Given
+        }
+        Some(
+            ErrorKind::StartFailed
+            | ErrorKind::KilledBySignal
+            | ErrorKind::Unsupported
+            | ErrorKind::ObserverMissingBinary
+            | ErrorKind::ObserverMisconfigured
+            | ErrorKind::ObserverTaskFailed
+            | ErrorKind::ObserverProviderMissing
+            | ErrorKind::ObserverGroupMissing
+            | ErrorKind::ObserverProviderError
+            | ErrorKind::ObserverRefreshFailed
+            | ErrorKind::Other(_),
+        )
+        | None => Answer::Unknown,
+    }
+}
+
 /// Whether a run says how it went. A finished run of a named step that carries neither a
 /// gate nor an error, and did not pass, was judged by nobody here: the factory checks a job
-/// itself. Such a run is no first attempt that failed. Records without a step, and the lines
-/// of runs that never finished, keep counting.
+/// itself. Such a run is no first attempt that failed. Records without a step keep counting.
+/// A run that has not ended is not asked: it counts nowhere.
 pub(crate) fn is_judged(e: &Entry) -> bool {
-    e.pass || e.inflight || e.step.is_none() || e.gate.is_some() || e.error.is_some()
+    e.pass || e.step.is_none() || e.gate.is_some() || e.error.is_some()
 }
 
 pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
@@ -728,6 +787,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         first_attempts: usize,
         first_passes: usize,
         not_judged: usize,
+        in_flight: usize,
         secs: Vec<f64>,
         cost_sum: f64,
         cost_known: usize,
@@ -750,6 +810,10 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         let slot = groups.entry((kind, tier, offer)).or_default();
         slot.account = account;
         slot.model = e.model.clone();
+        if e.inflight {
+            slot.in_flight += 1;
+            continue;
+        }
         slot.total_runs += 1;
         slot.runs_without_step += usize::from(e.step.is_none());
         if e.pass {
@@ -876,6 +940,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 first_pass_rate: (acc.first_attempts > 0)
                     .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
                 runs_not_judged: acc.not_judged,
+                runs_in_flight: acc.in_flight,
                 median_seconds: median(acc.secs),
                 total_cost: (acc.cost_known > 0).then_some(acc.cost_sum),
                 cost_known_attempts: acc.cost_known,
@@ -1108,7 +1173,7 @@ mod step2b_tests {
     }
 
     #[test]
-    fn defect2_start_failed_followed_by_inflight_sigkill_counts_killed_attempt() {
+    fn a_start_failed_candidate_does_not_shadow_the_unfinished_next_one() {
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().join("runs.jsonl");
         let events = dir.path().join("events.jsonl");
@@ -1126,10 +1191,10 @@ mod step2b_tests {
         assert_eq!(
             rows.len(),
             1,
-            "killed candidate 2 inflight attempt must survive start_failed on candidate 1: {rows:?}"
+            "candidate 2's unfinished line must survive start_failed on candidate 1: {rows:?}"
         );
         assert_eq!(rows[0].offer, "acc2/m2/a2");
-        assert_eq!(rows[0].attempts, 1);
+        assert_eq!((rows[0].attempts, rows[0].runs_in_flight), (0, 1));
     }
 
     #[test]

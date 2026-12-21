@@ -1,18 +1,27 @@
 //! Source-order failure feedback over `runs.jsonl` and `results.jsonl`.
 //!
-//! Reports per-offer first-pass rates and trailing consecutive first-attempt gate
-//! failures (`SKIP_AFTER_CONSECUTIVE_FAILURES = 3`) without ranking or optimisation.
+//! Reports per-offer first-pass rates, and the streak of first attempts that got no answer
+//! for a reason lying with the offer (`SKIP_AFTER_CONSECUTIVE_FAILURES = 3`), without ranking
+//! or optimisation. A run that got an answer ends the streak, whatever the check said. A
+//! dropped offer is skipped for a pause, then it may be tried again.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::report::{BrokenLine, is_judged, is_start_failed, load_entries, resolve_identity};
+use crate::report::{
+    Answer, BrokenLine, answer, is_judged, is_start_failed, load_entries, resolve_identity,
+};
 
-/// Skip recommendation threshold: three consecutive first-attempt gate failures.
+/// Skip recommendation threshold: three first attempts in a row without an answer.
 pub const SKIP_AFTER_CONSECUTIVE_FAILURES: usize = 3;
+
+/// How long a dropped offer is left alone after its last failure, unless that failure named a
+/// longer wait.
+pub const SKIP_PAUSE_SECONDS: u64 = 3600;
 
 /// Per-offer first-attempt feedback derived from the collapsed usage journal.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -26,14 +35,20 @@ pub struct OfferFeedback {
     pub first_passes: usize,
     pub first_pass_rate: Option<f64>,
     pub consecutive_first_attempt_failures: usize,
+    /// Seconds since 1970 until which a dropped offer is left alone; `None` while its streak
+    /// is short of the threshold.
+    pub skip_until: Option<u64>,
     pub last_outcome: Option<bool>,
 }
 
 impl OfferFeedback {
-    /// Returns true once the offer has failed its gate at least
-    /// `SKIP_AFTER_CONSECUTIVE_FAILURES` times in a row on first attempts.
+    /// True while the offer is dropped and its pause runs. After the pause it may be tried:
+    /// an answer ends the drop, another failure of the offer starts a new pause.
     pub fn should_skip(&self) -> bool {
-        self.consecutive_first_attempt_failures >= SKIP_AFTER_CONSECUTIVE_FAILURES
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        self.skip_until.is_some_and(|until| now < until)
     }
 }
 
@@ -49,7 +64,9 @@ pub fn feedback_reading(
     results_path: &Path,
 ) -> Result<(Vec<OfferFeedback>, Vec<BrokenLine>)> {
     let runs = load_entries(runs_path, results_path)?;
-    let (entries, broken) = (runs.entries, runs.broken);
+    let (mut entries, broken) = (runs.entries, runs.broken);
+    // The streak and the pause go by time; lines without one keep the order of the files.
+    entries.sort_by_key(|e| e.ts);
 
     #[derive(Default)]
     struct Acc {
@@ -58,12 +75,14 @@ pub fn feedback_reading(
         first_attempts: usize,
         first_passes: usize,
         consecutive_first_attempt_failures: usize,
+        skip_until: Option<u64>,
         last_outcome: Option<bool>,
     }
 
     let mut groups: BTreeMap<(String, String, String), Acc> = BTreeMap::new();
     for e in entries {
-        if is_start_failed(&e) {
+        // A run that has not ended counts nowhere.
+        if e.inflight || is_start_failed(&e) {
             continue;
         }
         let (kind, tier, offer, account) = resolve_identity(&e);
@@ -71,16 +90,30 @@ pub fn feedback_reading(
         slot.account = account;
         slot.model = e.model.clone();
 
-        // A run nobody judged neither fails an offer nor clears its streak.
-        if e.attempt.unwrap_or(1) == 1 && is_judged(&e) {
+        let first = e.attempt.unwrap_or(1) == 1;
+        match answer(&e) {
+            // At any attempt: a try made after another offer failed counts too.
+            Answer::Given => {
+                slot.consecutive_first_attempt_failures = 0;
+                slot.skip_until = None;
+            }
+            Answer::Failed => {
+                slot.consecutive_first_attempt_failures += usize::from(first);
+                if slot.consecutive_first_attempt_failures >= SKIP_AFTER_CONSECUTIVE_FAILURES {
+                    let named = e
+                        .error
+                        .as_ref()
+                        .and_then(|error| error.get("retry_after_secs")?.as_u64());
+                    let pause = named.unwrap_or(0).max(SKIP_PAUSE_SECONDS);
+                    slot.skip_until = Some(e.ts.saturating_add(pause));
+                }
+            }
+            Answer::Unknown => {}
+        }
+        if first && is_judged(&e) {
             slot.first_attempts += 1;
             slot.last_outcome = Some(e.pass);
-            if e.pass {
-                slot.first_passes += 1;
-                slot.consecutive_first_attempt_failures = 0;
-            } else {
-                slot.consecutive_first_attempt_failures += 1;
-            }
+            slot.first_passes += usize::from(e.pass);
         }
     }
 
@@ -97,6 +130,7 @@ pub fn feedback_reading(
             first_pass_rate: (acc.first_attempts > 0)
                 .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
             consecutive_first_attempt_failures: acc.consecutive_first_attempt_failures,
+            skip_until: acc.skip_until,
             last_outcome: acc.last_outcome,
         })
         .collect();

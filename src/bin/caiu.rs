@@ -244,6 +244,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.pieces_by_order_id.to_string(),
                 r.runs_without_step.to_string(),
                 r.runs_not_judged.to_string(),
+                r.runs_in_flight.to_string(),
             ]
         })
         .collect();
@@ -279,6 +280,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "pieces-by-order-id",
                 "no-step",
                 "not-judged",
+                "in-flight",
             ],
             &table_rows
         )

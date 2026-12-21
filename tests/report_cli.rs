@@ -673,7 +673,7 @@ fn a_verdict_that_fits_several_pieces_or_another_request_counts_nowhere() {
 }
 
 #[test]
-fn a_killed_attempt_is_counted_and_leaves_the_cost_of_its_piece_unknown() {
+fn an_unfinished_attempt_is_no_attempt_yet_and_leaves_the_cost_of_its_piece_unknown() {
     let journal = Journal::new(
         &[
             run(
@@ -689,7 +689,8 @@ fn a_killed_attempt_is_counted_and_leaves_the_cost_of_its_piece_unknown() {
         ],
     );
     let (rows, stderr) = journal.report();
-    assert_eq!(rows, [row("act", 2, 1, None, 1.0, (0, 0))], "{stderr}");
+    assert_eq!(rows, [row("act", 1, 1, None, 1.0, (0, 0))], "{stderr}");
+    assert_eq!(column(&journal.json(), "runs_in_flight")[0].1, 1);
 }
 
 #[test]
@@ -913,7 +914,9 @@ fn a_review_line_does_not_stand_in_for_a_killed_build_with_the_same_ids() {
     let (_, stderr) = journal.report();
     assert!(!stderr.contains("not counted"), "{stderr}");
     let rows = journal.json();
-    assert_eq!(rows[0]["attempts"], 2);
+    // the review is an attempt, the unfinished build beside it is not dropped by it
+    assert_eq!(rows[0]["attempts"], 1);
+    assert_eq!(rows[0]["runs_in_flight"], 1);
     assert_eq!(rows[0]["landed_orders"], 1);
 }
 
@@ -1294,18 +1297,15 @@ fn a_finished_job_nobody_judged_is_no_failed_first_attempt() {
     assert_eq!(row["first_attempts"], 0);
     assert!(row["first_pass_rate"].is_null(), "{row}");
 
-    // a gate, an error and a run that never finished are judgements; a job between them
-    // does not end the streak
+    // a gate and an error are judgements; a run that has not finished is none
     let (offer, row) = skip(&[
         job("r-1", r#","gate":"fail""#),
         job("r-2", r#","error":{"kind":"timed_out"}"#),
         job("r-3", ""),
         job("r-4", r#","inflight":true"#),
     ]);
-    assert_eq!(
-        (&offer["first_attempts"], &offer["skip"]),
-        (&3.into(), &true.into())
-    );
-    assert_eq!(row["first_attempts"], 3);
+    assert_eq!(offer["first_attempts"], 2);
+    assert_eq!(row["first_attempts"], 2);
     assert_eq!(row["runs_not_judged"], 1);
+    assert_eq!(row["runs_in_flight"], 1);
 }

@@ -132,10 +132,13 @@ many on standard error.
 A job's run has no gate here: the factory checks the work and reports the
 outcome. So a finished run of a named step that carries neither a gate nor an
 error, and did not pass, is **not judged**. It counts in `attempts`, the median
-and the costs, not in the first-pass rate, and `caiu skip` neither counts it as
-a failure nor lets it end a streak. `runs_not_judged` says how many of a row's
-runs these are. Records without a step, and runs that never finished, count as
-before.
+and the costs, not in the first-pass rate; for `caiu skip` it is an answer and
+ends a failure streak. `runs_not_judged` says how many of a row's runs these
+are. Records without a step count as before.
+
+A run with no line saying it ended is running, or was killed with its `cai`. It
+is in none of a row's own figures; `runs_in_flight` says how many there are. The
+piece it belongs to is open, with a cost that is not known.
 
 ## CLI (`caiu report` and `caiu skip`)
 
@@ -155,7 +158,7 @@ twice, however its path is spelt, is read once. When no runs or results exist, `
 Text mode renders left-aligned columns:
 
 `kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `costed-landed`, `open`, `passed-unconfirmed`,
-`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`, `not-judged`
+`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`, `not-judged`, `in-flight`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 
@@ -167,19 +170,29 @@ optional metrics (`first_pass_rate`, `total_cost`, `cost_per_passed_gate`,
 ## Source-order skip feedback (`feedback` / `caiu skip`)
 
 `feedback::feedback(runs_path, results_path)` derives per-`(kind, tier, offer)`
-`OfferFeedback` from the same collapsed entry stream as `report::summarize`:
-`start_failed` entries and collapsed in-flight intent lines do not count, and
-retry attempts (`attempt >= 2`) never count toward first-pass metrics or the
-failure streak.
+`OfferFeedback` from the same collapsed entry stream as `report::summarize`, in
+the order of `ts`. The streak asks one thing: does this offer answer at all?
+Whether an answer was good is the first-pass rate's matter.
 
-"Failed three times" means `consecutive_first_attempt_failures >= 3`
-(`SKIP_AFTER_CONSECUTIVE_FAILURES = 3`) — three trailing `attempt == 1 && !pass`
-entries in journal order for that offer in this journal. A subsequent passing
-first attempt resets the streak to `0`.
+| An ended run | Error kind | The streak |
+|---|---|---|
+| got an answer | none, or `gate_failed`, `gate_timed_out`, `gate_start_failed` | ends, at any attempt |
+| failed, and it lies with the offer | `timed_out`, `rate_limit`, `payment_required`, `quota_exceeded`, `auth_error`, `network_error`, `harness_error`, `non_zero_exit`, `unparsable` | grows, if it is a first attempt |
+| failed for a reason of ours, or one that cannot be told | `unsupported`, `killed_by_signal`, `observer_*`, any kind not known here | unchanged |
 
-`OfferFeedback::should_skip()` is a pure data recommendation: callers (such as
-`caim` matching) decide what to do with it; no ranking, scoring, or
-optimisation lives in `caiu`.
+A run that has not ended counts nowhere, and a `start_failed` one does not
+either. A refusal of ours that the writer records as `harness_error` cannot be
+told from one of the offer's and counts.
+
+At `SKIP_AFTER_CONSECUTIVE_FAILURES = 3` the offer is **dropped**:
+`should_skip()` is true for `SKIP_PAUSE_SECONDS = 3600` after its last failure,
+or for the longer wait that failure names (`retry_after_secs`). `skip_until`
+says until when. After the pause the offer may be tried: an answer ends the
+drop, another failure of the offer, at any attempt, starts a new pause. Runs
+started side by side after a pause are not held back to one.
+
+`should_skip()` is a recommendation: callers decide what to do with it; no
+ranking, scoring, or optimisation lives in `caiu`.
 
 `caiu skip` prints one line per offer with `should_skip()` (`<offer>  first-pass <rate-or-N/A>  consecutive failures <n>`), or `no offers to skip` with exit `0` when none qualify or the journal is empty. `--json` emits an array of the matching `OfferFeedback` objects with a `skip` boolean (`[]` when empty); `--all` includes every offer in the journal.
 
