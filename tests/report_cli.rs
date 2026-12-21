@@ -490,7 +490,7 @@ fn an_outcome_line_among_the_verdicts_is_read_past() {
         &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
         &[
             verdict("o-1", "LAND", 10, "req-1"),
-            r#"{"version":1,"event":"outcome","request_id":"req-1","not_landed_reason":"the check was red","ts":20}"#
+            r#"{"version":1,"event":"outcome","order_id":"o-1","slice_id":"s-1","request_id":"req-1","not_landed_reason":"the check was red","ts":20}"#
                 .to_owned(),
         ],
     );
