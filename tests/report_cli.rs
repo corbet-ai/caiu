@@ -1097,8 +1097,8 @@ fn unknown_costs_mark_the_figure_and_take_it_away_when_they_are_the_most() {
         .output()
         .unwrap();
     let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains("2.0000 (incomplete)"), "{text}");
-    assert!(text.contains("- (incomplete)"), "{text}");
+    assert!(text.contains("2.0000 (incomplete, 1 left out)"), "{text}");
+    assert!(text.contains("- (incomplete, 2 left out)"), "{text}");
 }
 
 #[test]

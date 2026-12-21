@@ -217,8 +217,9 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fmt_cost(r.cost_per_passed_gate),
                 if r.cost_per_landed_when_started_here_incomplete {
                     format!(
-                        "{} (incomplete)",
-                        fmt_cost(r.cost_per_landed_when_started_here)
+                        "{} (incomplete, {} left out)",
+                        fmt_cost(r.cost_per_landed_when_started_here),
+                        r.closed_pieces_cost_unknown_started_here
                     )
                 } else {
                     fmt_cost(r.cost_per_landed_when_started_here)
