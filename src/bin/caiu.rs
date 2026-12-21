@@ -59,13 +59,21 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
 }
 
 fn run_report(args: ReportArgs) -> ExitCode {
-    let rows = match report::summarize_with_events(&args.runs, &args.results, &args.events) {
-        Ok(rows) => rows,
+    let summary = match report::summarize_joined(&args.runs, &args.results, &args.events) {
+        Ok(summary) => summary,
         Err(err) => {
             eprintln!("caiu: {err:#}");
             return ExitCode::from(1);
         }
     };
+
+    if summary.unjoined_verdicts > 0 {
+        eprintln!(
+            "caiu: {} verdict(s) match no single run of their order and are not counted",
+            summary.unjoined_verdicts
+        );
+    }
+    let rows = summary.rows;
 
     if args.json {
         match serde_json::to_string_pretty(&rows) {
@@ -107,6 +115,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fmt_cost(r.cost_per_landed_order),
                 r.landed_orders.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
+                r.verdicts_by_order_id.to_string(),
             ]
         })
         .collect();
@@ -125,6 +134,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "cost/landed",
                 "landed",
                 "rounds/order",
+                "by-order-id",
             ],
             &table_rows
         )

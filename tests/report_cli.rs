@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use caiu::verdicts::{VerdictEvent, append_verdict};
+use caie::{VerdictEvent, append_verdict};
 
 #[test]
 fn report_empty_temp_dir_prints_no_runs_recorded_and_exits_0() {
@@ -232,4 +232,180 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
             ("rote", "fast", 0, None, 2.0),
         ]
     );
+}
+
+/// `(kind, attempts, landed, rounds per order, verdicts by order id)` of one report row.
+type Row = (String, u64, u64, f64, u64);
+
+/// Journal and events files of one test, and the report the binary makes of them.
+struct Journal(tempfile::TempDir);
+
+impl Journal {
+    fn new(runs: &[String], events: &[String]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, lines) in [("runs.jsonl", runs), ("events.jsonl", events)] {
+            std::fs::write(dir.path().join(name), format!("{}\n", lines.join("\n"))).unwrap();
+        }
+        Self(dir)
+    }
+
+    /// The report's rows and standard error.
+    fn report(&self) -> (Vec<Row>, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+            .args(["report", "--json"])
+            .current_dir(self.0.path())
+            .output()
+            .expect("caiu report runs");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{stderr}");
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        let rows = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["kind"].as_str().unwrap().to_owned(),
+                    r["attempts"].as_u64().unwrap(),
+                    r["landed_orders"].as_u64().unwrap(),
+                    r["review_rounds_per_order"].as_f64().unwrap(),
+                    r["verdicts_by_order_id"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        (rows, stderr)
+    }
+}
+
+/// One attempt line; `kind` names the report row, an empty `request` writes no request id.
+fn run(kind: &str, order: &str, request: &str, extra: &str) -> String {
+    let request = if request.is_empty() {
+        String::new()
+    } else {
+        format!(r#""request_id":"{request}","#)
+    };
+    format!(
+        r#"{{"kind":"{kind}","tier":"fast","account":"acc","offer":"acc/m1/a1","order_id":"{order}",{request}"model":"m1","attempt":1,"seconds":1.0,{extra}}}"#
+    )
+}
+
+fn verdict(order: &str, verdict: &str, ts: u64, request: &str) -> String {
+    let request = if request.is_empty() {
+        String::new()
+    } else {
+        format!(r#","request_id":"{request}""#)
+    };
+    format!(r#"{{"order_id":"{order}","verdict":"{verdict}","by":"rev","ts":{ts}{request}}}"#)
+}
+
+const PASSED: &str = r#""pass":true,"winner":true"#;
+
+fn row(kind: &str, attempts: u64, landed: u64, rounds: f64, by_order_id: u64) -> Row {
+    (kind.to_owned(), attempts, landed, rounds, by_order_id)
+}
+
+#[test]
+fn requests_of_one_order_are_judged_apart() {
+    let journal = Journal::new(
+        &[
+            run("act", "o-1", "req-1", PASSED),
+            run("rote", "o-1", "req-2", PASSED),
+        ],
+        &[
+            verdict("o-1", "LAND", 10, "req-1"),
+            verdict("o-1", "FIX", 20, "req-2"),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(
+        rows,
+        [row("act", 1, 1, 1.0, 0), row("rote", 1, 0, 1.0, 0)],
+        "{stderr}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+#[test]
+fn order_id_is_the_fallback_when_a_side_has_no_request_id() {
+    let journal = Journal::new(
+        &[
+            // old run, verdict that already names its request
+            run("act", "o-1", "", PASSED),
+            // new run, verdict from before request ids
+            run("plan", "o-2", "req-2", PASSED),
+            // both old
+            run("rote", "o-3", "", PASSED),
+        ],
+        &[
+            verdict("o-1", "LAND", 10, "req-1"),
+            verdict("o-2", "LAND", 20, ""),
+            verdict("o-3", "FIX", 30, ""),
+            verdict("o-3", "LAND", 40, ""),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(
+        rows,
+        [
+            row("act", 1, 1, 1.0, 1),
+            row("plan", 1, 1, 1.0, 1),
+            row("rote", 1, 1, 2.0, 2),
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_verdict_that_fits_several_requests_or_another_one_counts_nowhere() {
+    let journal = Journal::new(
+        &[
+            run("act", "o-1", "req-1", PASSED),
+            run("rote", "o-1", "req-2", PASSED),
+        ],
+        &[
+            verdict("o-1", "LAND", 10, ""),
+            verdict("o-1", "LAND", 20, "req-9"),
+            verdict("o-absent", "LAND", 30, ""),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(
+        rows,
+        [row("act", 1, 0, 0.0, 0), row("rote", 1, 0, 0.0, 0)],
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2 verdict(s) match no single run"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_request_killed_mid_run_is_not_hidden_by_another_request_of_its_order() {
+    let journal = Journal::new(
+        &[
+            run("act", "o-1", "req-1", PASSED),
+            run(
+                "act",
+                "o-1",
+                "req-2",
+                r#""pass":false,"winner":false,"inflight":true"#,
+            ),
+        ],
+        &[],
+    );
+    let (rows, _) = journal.report();
+    assert_eq!(rows, [row("act", 2, 0, 0.0, 0)]);
+}
+
+#[test]
+fn an_outcome_line_among_the_verdicts_is_read_past() {
+    let journal = Journal::new(
+        &[run("act", "o-1", "req-1", PASSED)],
+        &[
+            verdict("o-1", "LAND", 10, "req-1"),
+            r#"{"version":1,"event":"outcome","request_id":"req-1","not_landed_reason":"the check was red","ts":20}"#
+                .to_owned(),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows, [row("act", 1, 1, 1.0, 0)], "{stderr}");
 }

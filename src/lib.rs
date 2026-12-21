@@ -9,7 +9,6 @@ pub mod error;
 pub mod feedback;
 pub mod report;
 pub mod table;
-pub mod verdicts;
 
 use std::io::Write;
 use std::path::Path;
@@ -41,6 +40,10 @@ pub struct RunRecord {
     /// Order id shared by every attempt of one `cai run`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub order_id: String,
+    /// The factory's request this attempt serves, when it serves one. A verdict that names
+    /// the same request is joined by it; `order_id` alone is the fallback.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request_id: String,
     /// Declared offer key (`account/model/access`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub offer: String,
@@ -148,6 +151,7 @@ mod tests {
             pools: vec![],
             attempt: 1,
             order_id: "o-1".into(),
+            request_id: String::new(),
             offer: "acc/m1/a1".into(),
             harness: String::new(),
             maker: String::new(),
@@ -178,6 +182,7 @@ mod tests {
         assert!(obj.contains_key("tokens_cached") && obj["tokens_cached"].is_null());
         assert!(obj.contains_key("cost") && obj["cost"].is_null());
         assert!(!obj.contains_key("inflight"));
+        assert!(!obj.contains_key("request_id"));
         assert!(!obj.contains_key("pools"));
         assert_eq!(obj["error"]["kind"], "start_failed");
 

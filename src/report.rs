@@ -1,14 +1,16 @@
 //! `caiu report`: per kind, tier and offer — attempts, true first-pass rate (attempt 1 only),
 //! median seconds, cost per passed gate, and (joined with verdict events) cost per LANDED
 //! order and review rounds per order.
+//!
+//! An "order" of the report is what one verdict judges: the request where the records name
+//! one, else the `order_id`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use caie::{VerdictEvent, load_verdicts};
 use serde::{Deserialize, Serialize};
-
-use crate::verdicts::load_verdicts;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
@@ -26,6 +28,8 @@ pub(crate) struct Entry {
     pub(crate) offer: Option<String>,
     #[serde(default)]
     pub(crate) order_id: Option<String>,
+    #[serde(default)]
+    pub(crate) request_id: Option<String>,
     pub(crate) model: String,
     #[serde(default)]
     pub(crate) cost: Option<f64>,
@@ -69,6 +73,59 @@ pub struct SummaryRow {
     pub cost_per_landed_order: Option<f64>,
     /// Verdict events (LAND + FIX) per order, averaged over this row's orders.
     pub review_rounds_per_order: f64,
+    /// Verdict events of this row joined by `order_id` because the runs or the verdict
+    /// carry no request id (records from before request ids).
+    pub verdicts_by_order_id: usize,
+}
+
+/// The rows of a report, and the verdicts that could not be given to one of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub rows: Vec<SummaryRow>,
+    /// Verdicts whose order has runs, but no single one they can be said to judge: they
+    /// count in no row.
+    pub unjoined_verdicts: usize,
+}
+
+/// What one verdict judges: a request, or for runs without a request id their order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Unit {
+    Request(String),
+    Order(String),
+}
+
+fn non_empty(id: &Option<String>) -> Option<&str> {
+    id.as_deref().filter(|s| !s.is_empty())
+}
+
+fn unit_of(e: &Entry) -> Option<Unit> {
+    non_empty(&e.request_id)
+        .map(|id| Unit::Request(id.to_owned()))
+        .or_else(|| non_empty(&e.order_id).map(|id| Unit::Order(id.to_owned())))
+}
+
+/// The unit a verdict judges and whether only the order id says so; `None` when several
+/// units, or none that it can mean, share its order.
+///
+/// The request id decides when both sides have one. Otherwise the order id does: a verdict
+/// that names a request no run names can only mean runs without a request id, and one that
+/// names none must find a single unit in its order.
+fn unit_for<'a>(
+    verdict: &VerdictEvent,
+    in_order: &'a BTreeSet<Unit>,
+    requests: &'a BTreeSet<Unit>,
+) -> Option<(&'a Unit, bool)> {
+    let order = Unit::Order(verdict.order_id.clone());
+    match &verdict.request_id {
+        Some(id) => requests
+            .get(&Unit::Request(id.clone()))
+            .map(|unit| (unit, false))
+            .or_else(|| in_order.get(&order).map(|unit| (unit, true))),
+        None => match in_order.len() {
+            1 => in_order.first().map(|unit| (unit, true)),
+            _ => None,
+        },
+    }
 }
 
 fn read_jsonl(path: &Path, out: &mut Vec<Entry>) -> Result<()> {
@@ -141,30 +198,22 @@ pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Vec<
     read_jsonl(runs_path, &mut raw_entries)?;
     read_jsonl(results_path, &mut raw_entries)?;
 
-    // Collapse in-flight intent lines with the completed line of the SAME (order_id, attempt,
-    // offer): exclude `start_failed` so a rewound candidate-1 start_failed never shadows
-    // candidate-2's killed `inflight: true` attempt. Keep an intent line alone when `cai`
-    // died mid-run (it is the attempt's only record, counted once).
-    let has_completed: std::collections::HashSet<(String, u8, String)> = raw_entries
+    // Collapse in-flight intent lines with the completed line of the SAME (request or order,
+    // attempt, offer): exclude `start_failed` so a rewound candidate-1 start_failed never
+    // shadows candidate-2's killed `inflight: true` attempt. Keep an intent line alone when
+    // `cai` died mid-run (it is the attempt's only record, counted once). Two requests of one
+    // order each have their own attempt 1.
+    let has_completed: std::collections::HashSet<(Unit, u8, String)> = raw_entries
         .iter()
         .filter(|e| !e.inflight && !is_start_failed(e))
-        .filter_map(|e| {
-            e.order_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|id| (id.to_owned(), e.attempt.unwrap_or(1), entry_offer_key(e)))
-        })
+        .filter_map(|e| unit_of(e).map(|u| (u, e.attempt.unwrap_or(1), entry_offer_key(e))))
         .collect();
     Ok(raw_entries
         .into_iter()
         .filter(|e| {
             !(e.inflight
-                && e.order_id.as_deref().is_some_and(|id| {
-                    has_completed.contains(&(
-                        id.to_owned(),
-                        e.attempt.unwrap_or(1),
-                        entry_offer_key(e),
-                    ))
+                && unit_of(e).is_some_and(|u| {
+                    has_completed.contains(&(u, e.attempt.unwrap_or(1), entry_offer_key(e)))
                 }))
         })
         .collect())
@@ -177,28 +226,53 @@ pub fn summarize_with_events(
     results_path: &Path,
     events_path: &Path,
 ) -> Result<Vec<SummaryRow>> {
+    Ok(summarize_joined(runs_path, results_path, events_path)?.rows)
+}
+
+/// [`summarize_with_events`], also counting the verdicts no row could take.
+pub fn summarize_joined(
+    runs_path: &Path,
+    results_path: &Path,
+    events_path: &Path,
+) -> Result<Summary> {
     let entries = load_entries(runs_path, results_path)?;
     let verdicts = load_verdicts(events_path)?;
+    Ok(aggregate(entries, &verdicts))
+}
 
-    // Order -> (winning row key, total reported cost, verdict rounds, latest verdict landed?)
+fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
+    // Unit -> (winning row key, total reported cost, verdict rounds, latest verdict landed?)
     // Landed/rounds attribute to the WINNING attempt's (kind, tier, offer), never the first.
     // The whole row key matters: one offer can serve several kinds or tiers.
     // A null attempt cost is unknown (never summed as 0.0); the latest verdict decides LAND:
     // a later FIX overrides an earlier LAND (sticky-LAND is wrong).
     #[derive(Default)]
-    struct OrderAgg {
+    struct UnitAgg {
         row: Option<(String, String, String)>,
         cost: Option<f64>,
         cost_incomplete: bool,
         rounds: usize,
-        landed: bool,
+        by_order_id: usize,
+        /// `(ts, file order, landed)` of the latest verdict.
+        latest: (u64, usize, bool),
     }
-    let mut orders: BTreeMap<String, OrderAgg> = BTreeMap::new();
+    let mut units: BTreeMap<Unit, UnitAgg> = BTreeMap::new();
+    let mut in_order: BTreeMap<String, BTreeSet<Unit>> = BTreeMap::new();
+    let mut requests: BTreeSet<Unit> = BTreeSet::new();
     for e in &entries {
-        let Some(order_id) = e.order_id.as_deref().filter(|s| !s.is_empty()) else {
+        let Some(unit) = unit_of(e) else {
             continue;
         };
-        let agg = orders.entry(order_id.to_owned()).or_default();
+        if let Some(order_id) = non_empty(&e.order_id) {
+            in_order
+                .entry(order_id.to_owned())
+                .or_default()
+                .insert(unit.clone());
+        }
+        if matches!(unit, Unit::Request(_)) {
+            requests.insert(unit.clone());
+        }
+        let agg = units.entry(unit).or_default();
         // Winning attempt's row wins attribution; otherwise first-seen non-start_failed row stands.
         if e.winner || (agg.row.is_none() && !is_start_failed(e)) {
             let (kind, tier, offer, _) = resolve_identity(e);
@@ -217,20 +291,23 @@ pub fn summarize_with_events(
             }
         }
     }
-    // Latest verdict per order (max ts; ties broken by file order) decides landed.
-    let mut latest: BTreeMap<String, (u64, usize, bool)> = BTreeMap::new();
+    // Latest verdict per unit (max ts; ties broken by file order) decides landed.
+    let none = BTreeSet::new();
+    let mut unjoined_verdicts = 0;
     for (idx, v) in verdicts.iter().enumerate() {
-        let slot = latest.entry(v.order_id.clone()).or_insert((0, 0, false));
-        if (v.ts, idx) >= (slot.0, slot.1) {
-            *slot = (v.ts, idx, v.verdict == "LAND");
-        }
-    }
-    for v in &verdicts {
-        let agg = orders.entry(v.order_id.clone()).or_default();
+        let siblings = in_order.get(&v.order_id).unwrap_or(&none);
+        let Some((unit, by_order_id)) = unit_for(v, siblings, &requests) else {
+            unjoined_verdicts += usize::from(!siblings.is_empty());
+            continue;
+        };
+        let Some(agg) = units.get_mut(unit) else {
+            continue;
+        };
         agg.rounds += 1;
-    }
-    for (order_id, (_, _, landed)) in &latest {
-        orders.entry(order_id.clone()).or_default().landed = *landed;
+        agg.by_order_id += usize::from(by_order_id);
+        if (v.ts, idx) >= (agg.latest.0, agg.latest.1) {
+            agg.latest = (v.ts, idx, v.verdict == "LAND");
+        }
     }
 
     #[derive(Default)]
@@ -285,15 +362,17 @@ pub fn summarize_with_events(
     // Attach order-level verdict aggregates to the WINNING attempt's (kind, tier, offer) row.
     let mut landed_by_row: BTreeMap<(String, String, String), (usize, f64, usize)> =
         BTreeMap::new();
-    let mut rounds_by_row: BTreeMap<(String, String, String), (usize, usize)> = BTreeMap::new();
-    for agg in orders.into_values() {
+    let mut rounds_by_row: BTreeMap<(String, String, String), (usize, usize, usize)> =
+        BTreeMap::new();
+    for agg in units.into_values() {
         let Some(row) = agg.row else {
             continue;
         };
         let r = rounds_by_row.entry(row.clone()).or_default();
         r.0 += agg.rounds;
         r.1 += 1;
-        if agg.landed {
+        r.2 += agg.by_order_id;
+        if agg.latest.2 {
             let l = landed_by_row.entry(row).or_default();
             l.0 += 1;
             if !agg.cost_incomplete
@@ -305,7 +384,7 @@ pub fn summarize_with_events(
         }
     }
 
-    Ok(groups
+    let rows = groups
         .into_iter()
         .map(|(row, acc)| {
             let landed = landed_by_row.get(&row).copied().unwrap_or_default();
@@ -336,20 +415,25 @@ pub fn summarize_with_events(
                 } else {
                     0.0
                 },
+                verdicts_by_order_id: rounds.2,
             }
         })
-        .collect())
+        .collect();
+    Summary {
+        rows,
+        unjoined_verdicts,
+    }
 }
 
 /// Back-compatible summary without verdict events.
 pub fn summarize(runs_path: &Path, results_path: &Path) -> Result<Vec<SummaryRow>> {
-    summarize_with_events(runs_path, results_path, Path::new(""))
+    Ok(aggregate(load_entries(runs_path, results_path)?, &[]).rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verdicts::{VerdictEvent, append_verdict};
+    use caie::{VerdictEvent, append_verdict};
 
     #[test]
     fn retry_attempts_do_not_inflate_first_pass_rate() {
@@ -451,7 +535,7 @@ mod tests {
 #[cfg(test)]
 mod step2b_tests {
     use super::*;
-    use crate::verdicts::{VerdictEvent, append_verdict};
+    use caie::{VerdictEvent, append_verdict};
 
     #[test]
     fn landed_attributes_to_winning_offer_and_latest_verdict_wins() {

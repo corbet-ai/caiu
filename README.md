@@ -18,6 +18,24 @@ and review rounds count only in the row of its winning attempt (without a winner
 of its first attempt that started), so an offer serving several kinds or tiers
 keeps separate numbers.
 
+## Which run a verdict judges
+
+A verdict judges the runs of one **request** (`request_id`) when both the runs and
+the verdict name it. Records from before request ids fall back to `order_id`, and
+the report says how often: `verdicts_by_order_id` in JSON, the `by-order-id`
+column in text.
+
+| Verdict | Runs of its `order_id` | It counts for |
+|---|---|---|
+| names a request some run names | any | that request |
+| names a request no run names | some without a request id | those runs, by order id |
+| names no request | all without one, or all of one request | them, by order id |
+| anything else | several candidates, or only other requests | nothing; `caiu report` says how many on standard error |
+
+So an "order" in `landed_orders`, `cost_per_landed_order` and
+`review_rounds_per_order` is one request where the records name one: the cost of a
+refused earlier request is not part of the landed cost of its repair.
+
 ## CLI (`caiu report` and `caiu skip`)
 
 ```sh
@@ -32,7 +50,7 @@ current working directory. When no runs or results exist, `caiu report` prints
 
 Text mode renders left-aligned columns:
 
-`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `landed`, `rounds/order`
+`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `landed`, `rounds/order`, `by-order-id`
 
 `--json` prints a JSON array of `SummaryRow` objects with `null` for unset
 optional metrics (`first_pass_rate`, `total_cost`, `cost_per_passed_gate`,
@@ -64,24 +82,18 @@ One JSON line per attempt in `runs.jsonl`, and one JSON line per verdict in
 are always serialised (`null` when the harness reports none — never invented).
 Records carry structured fields only, never free text.
 
-`runs.jsonl` and `events.jsonl` lines are byte-compatible with the root `cai`
-workspace (`cai-u` / `cai-h` / `cai-e`): field names, `serde` defaults and
-`skip_serializing_if` attributes, `snake_case` `ErrorKind` variants (including
-`"start_failed"`), and `VerdictEvent` (`order_id`, `verdict` `LAND`|`FIX`, `by`,
-`ts`) match the root wire format field-for-field so journals written by either
-binary read identically.
+`runs.jsonl` lines are byte-compatible with the root `cai` workspace (`cai-u` /
+`cai-h`): field names, `serde` defaults, `skip_serializing_if` attributes and
+`snake_case` `ErrorKind` variants (including `"start_failed"`). `request_id` is
+new and written only when set.
+
+`events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
+crate, which owns its shape and its file lock; outcome lines in it are read past.
 
 ## Vendored contracts
 
-To keep `caiu` standalone without path or unreleased dependencies, two small
-wire contracts are vendored locally:
-
-- `src/error.rs` (`ErrorKind`, `ErrorInfo`): canonical home is `caih` (`cai/h/`).
-- `src/verdicts.rs` (`VerdictEvent`, `append_verdict`, `load_verdicts`):
-  canonical home is `caie` (`cai/e/`).
-
-Both repositories exist now; the local copies are still here and are to be
-replaced by dependencies on them.
+`src/error.rs` (`ErrorKind`, `ErrorInfo`) is still a local copy of a wire contract
+whose home is `caih`.
 
 Not here: no optimiser, no dynamic ranking, no credential storage, no background
 polling daemon.
