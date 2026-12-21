@@ -3,7 +3,9 @@
 //! costs to START a piece with this offer until it lands, and review rounds per piece.
 //!
 //! Only an outcome the factory reported proves a landing: a `LAND` verdict is a reviewer's
-//! word, counted apart as "passed, landing not confirmed" while no outcome says.
+//! word, counted apart as "passed, landing not confirmed" while no outcome says. A piece is
+//! closed when it landed or the factory said `slice_closed`; only closed pieces enter the
+//! cost per landed piece.
 //!
 //! An "order" in the report's columns is one piece that lands: a slice (`slice_id`), with
 //! every run at it, or for records without a slice id the `order_id`. A verdict is joined
@@ -92,15 +94,27 @@ pub struct SummaryRow {
     pub pieces_started_here: usize,
     /// Of those, the ones the factory reported landed.
     pub landed_when_started_here: usize,
-    /// Of those, the ones whose latest verdict is `LAND` with no outcome for that attempt:
-    /// passed, landing not confirmed. In no cost per landed.
+    /// Pieces started here that are not closed: not landed, and not given up by the factory.
+    pub open_pieces_started_here: usize,
+    /// Of the open ones, those whose latest verdict is `LAND` with no outcome for that
+    /// attempt: passed, landing not confirmed.
     pub passed_unconfirmed_when_started_here: usize,
-    /// Mean cost of those landed pieces, every run at them included, reviews too; `None`
-    /// when no one of them has a fully reported cost.
+    /// Everything spent on the closed pieces started here, every run at them included,
+    /// given-up pieces too; `None` when no closed piece has a fully reported cost.
+    pub cost_of_closed_pieces_started_here: Option<f64>,
+    /// What the open pieces have cost so far; `None` as above.
+    pub cost_of_open_pieces_started_here: Option<f64>,
+    /// Pieces, open or closed, in neither amount: a run at them reported no cost or was
+    /// killed.
+    pub pieces_cost_unknown_started_here: usize,
+    /// `cost_of_closed_pieces_started_here` divided by the number of those pieces that
+    /// landed; `None` when none did.
     pub cost_per_landed_when_started_here: Option<f64>,
-    /// The part of that mean that review runs cost; `None` when the journal holds no
-    /// review run of any of those pieces.
+    /// The part of that figure that review runs cost; `None` when the journal holds no
+    /// review run of any closed piece.
     pub review_cost_per_landed_when_started_here: Option<f64>,
+    /// Pieces where a `FIX` stands beside a `LAND` or a landing on one request.
+    pub disagreements_started_here: usize,
     /// Verdict events (LAND + FIX) per piece started here.
     pub review_rounds_per_order: f64,
     /// Verdict events of this row joined by `order_id` because the runs or the verdict
@@ -125,7 +139,10 @@ pub struct Summary {
     pub runs_without_piece: usize,
     /// Run lines of the old form: an `order_id` without `slice_id` and `request_id`.
     pub old_form_runs: usize,
-    /// Run lines that could not be read: they are in no figure.
+    /// Event lines from before the three ids. An old verdict counts by its order id; an old
+    /// outcome proves no landing.
+    pub old_form_events: usize,
+    /// Lines of any of the journals that could not be read: they are in no figure.
     pub broken_lines: Vec<BrokenLine>,
 }
 
@@ -138,6 +155,8 @@ pub enum Unjoined {
     NeverStarted,
     /// Its order has several pieces, or only other requests: none can be said to be meant.
     Unclear,
+    /// It names no order, as a review outside a job does, and no request a run names.
+    NoOrder,
 }
 
 impl fmt::Display for Unjoined {
@@ -146,11 +165,12 @@ impl fmt::Display for Unjoined {
             Self::NoRun => "no build run carries the order",
             Self::NeverStarted => "the piece has only runs that never started",
             Self::Unclear => "the order has several pieces or only other requests",
+            Self::NoOrder => "it names no order and no request a run names",
         })
     }
 }
 
-/// A line of a run journal that could not be read.
+/// A line of a journal that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenLine {
     pub path: PathBuf,
@@ -288,13 +308,14 @@ pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs
     let raw_entries = std::mem::take(&mut runs.entries);
 
     // Collapse in-flight intent lines with the completed line of the SAME (ids, attempt,
-    // offer): exclude `start_failed` so a rewound candidate-1 start_failed never shadows
+    // offer, step): a review must not stand in for a build. Exclude `start_failed` so a rewound candidate-1 start_failed never shadows
     // candidate-2's killed `inflight: true` attempt. Keep an intent line alone when `cai`
     // died mid-run (it is the attempt's only record, counted once). Two requests each have
     // their own attempt 1.
-    type AttemptKey = ((String, String, String), u8, String);
+    type AttemptKey = ((String, String, String), u8, String, Step);
     let attempt_key = |e: &Entry| -> Option<AttemptKey> {
-        run_ids(e).map(|ids| (ids, e.attempt.unwrap_or(1), entry_offer_key(e)))
+        let step = e.step.unwrap_or(Step::Build);
+        run_ids(e).map(|ids| (ids, e.attempt.unwrap_or(1), entry_offer_key(e), step))
     };
     let has_completed: std::collections::HashSet<AttemptKey> = raw_entries
         .iter()
@@ -325,19 +346,36 @@ pub fn summarize_joined(
     results_path: &Path,
     events_path: &Path,
 ) -> Result<Summary> {
-    let runs = load_entries(runs_path, results_path)?;
-    let mut verdicts = Vec::new();
-    let mut outcomes = Vec::new();
+    let mut runs = load_entries(runs_path, results_path)?;
+    let mut events = Events::default();
     for event in load_events(events_path)? {
         match event {
-            Event::Verdict(verdict) => verdicts.push(verdict),
-            Event::Outcome(outcome) => outcomes.push(outcome),
+            Event::Verdict(verdict) => events.verdicts.push(verdict),
+            Event::OldVerdict(verdict) => {
+                events.old_form += 1;
+                events.verdicts.push(verdict);
+            }
+            Event::Outcome(outcome) => events.outcomes.push(outcome),
+            Event::OldOutcome(_) => events.old_form += 1,
+            Event::Broken(broken) => runs.broken.push(BrokenLine {
+                path: events_path.to_owned(),
+                line: broken.line,
+                reason: broken.reason,
+            }),
         }
     }
-    Ok(aggregate(runs, &verdicts, &outcomes))
+    Ok(aggregate(runs, &events))
 }
 
-fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -> Summary {
+/// What the events file holds.
+#[derive(Default)]
+struct Events {
+    verdicts: Vec<VerdictEvent>,
+    outcomes: Vec<OutcomeEvent>,
+    old_form: usize,
+}
+
+fn aggregate(runs: Runs, events: &Events) -> Summary {
     let entries = runs.entries;
     /// One build attempt at a piece: where a verdict that names it counts.
     struct Request {
@@ -360,10 +398,13 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
         by_order_id: usize,
         /// The latest verdict.
         latest: Option<Judged>,
-        /// Requests the factory reported an outcome for.
-        reported: BTreeSet<String>,
-        /// Set by an outcome with a landed commit: the row of the attempt it names.
-        landed: Option<Option<RowKey>>,
+        /// Requests the factory reported an outcome for, and whether the last one says
+        /// the slice is closed.
+        reported: BTreeMap<String, bool>,
+        /// The first landing by `(ts, request)`, whatever the order of the lines: the row
+        /// of the attempt it names.
+        landed: Option<((u64, String), Option<RowKey>)>,
+        disagreement: bool,
     }
     /// What the latest verdict of a piece said, and of which attempt.
     struct Judged {
@@ -462,24 +503,44 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
             .then_some(order)
     };
 
-    // A verdict counts for the piece of the request it names; else the order id decides.
-    // The latest verdict of a piece (max ts; ties broken by file order) is the one that
-    // says whether it passed: a later FIX overrides an earlier LAND.
+    // A verdict counts for the piece of the request it names; else its slice, else the
+    // order id decides. The latest verdict of a piece (max ts; ties broken by file order)
+    // is the one that says whether it passed: a later FIX overrides an earlier LAND.
     let none = BTreeSet::new();
+    let slice_of = |pieces: &BTreeMap<Piece, PieceAgg>, order_id: &str, slice_id: &str| {
+        let slice = Piece::Slice(order_id.to_owned(), slice_id.to_owned());
+        pieces.contains_key(&slice).then_some(slice)
+    };
     let mut unjoined_verdicts = BTreeMap::new();
-    for (idx, v) in verdicts.iter().enumerate() {
-        let siblings = in_order.get(&v.order_id).unwrap_or(&none);
+    for (idx, v) in events.verdicts.iter().enumerate() {
         let named = v.request_id.as_ref().and_then(|id| requests.get(id));
-        let (piece, row) = match (named, &v.request_id) {
-            (Some(request), _) => (Some(request.piece.clone()), request.row.clone()),
-            (None, Some(_)) => (old_runs(&pieces, &v.order_id), None),
-            (None, None) => (
-                siblings.first().filter(|_| siblings.len() == 1).cloned(),
-                None,
-            ),
+        let order_id = v.order_id.as_deref();
+        // The piece, the judged row, and whether only the order id led there.
+        let (piece, row, by_order_id) = match (named, order_id) {
+            (Some(request), _) => (Some(request.piece.clone()), request.row.clone(), false),
+            (None, None) => {
+                *unjoined_verdicts.entry(Unjoined::NoOrder).or_default() += 1;
+                continue;
+            }
+            (None, Some(order_id)) => {
+                let slice = v
+                    .slice_id
+                    .as_deref()
+                    .and_then(|slice_id| slice_of(&pieces, order_id, slice_id));
+                match (slice, &v.slice_id, &v.request_id) {
+                    (Some(slice), _, _) => (Some(slice), None, false),
+                    (None, None, None) => {
+                        let siblings = in_order.get(order_id).unwrap_or(&none);
+                        let only = siblings.first().filter(|_| siblings.len() == 1);
+                        (only.cloned(), None, true)
+                    }
+                    (None, _, _) => (old_runs(&pieces, order_id), None, true),
+                }
+            }
         };
         let Some(agg) = piece.and_then(|p| pieces.get_mut(&p)) else {
-            *unjoined_verdicts.entry(unjoined(&v.order_id)).or_default() += 1;
+            let reason = unjoined(order_id.unwrap_or_default());
+            *unjoined_verdicts.entry(reason).or_default() += 1;
             continue;
         };
         if agg.start.is_none() {
@@ -487,7 +548,7 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
             continue;
         }
         agg.rounds += 1;
-        agg.by_order_id += usize::from(named.is_none());
+        agg.by_order_id += usize::from(by_order_id);
         let at = (v.ts, idx);
         if agg.latest.as_ref().is_none_or(|l| at >= l.at) {
             agg.latest = Some(Judged {
@@ -501,14 +562,11 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
 
     // An outcome belongs to the piece of its request, else of its order and slice.
     let mut unjoined_outcomes = BTreeMap::new();
-    for o in outcomes {
+    for o in &events.outcomes {
         let named = requests.get(&o.request_id);
         let piece = named
             .map(|request| request.piece.clone())
-            .or_else(|| {
-                let slice = Piece::Slice(o.order_id.clone(), o.slice_id.clone());
-                pieces.contains_key(&slice).then_some(slice)
-            })
+            .or_else(|| slice_of(&pieces, &o.order_id, &o.slice_id))
             .or_else(|| old_runs(&pieces, &o.order_id));
         let Some(agg) = piece.and_then(|p| pieces.get_mut(&p)) else {
             *unjoined_outcomes.entry(unjoined(&o.order_id)).or_default() += 1;
@@ -518,9 +576,14 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
             *unjoined_outcomes.entry(Unjoined::NeverStarted).or_default() += 1;
             continue;
         }
-        agg.reported.insert(o.request_id.clone());
+        let closed = o.extra.get("slice_closed").and_then(|v| v.as_bool()) == Some(true);
+        agg.reported.insert(o.request_id.clone(), closed);
+        agg.disagreement |= o.disagreement;
         if o.landed_commit.is_some() {
-            agg.landed = Some(named.and_then(|request| request.row.clone()));
+            let at = (o.ts.unwrap_or(0), o.request_id.clone());
+            if agg.landed.as_ref().is_none_or(|(first, _)| at < *first) {
+                agg.landed = Some((at, named.and_then(|request| request.row.clone())));
+            }
         }
     }
 
@@ -587,9 +650,14 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
         verdicts_by_order_id: usize,
         pieces_by_order_id: usize,
         landed_started: usize,
+        open: usize,
         unconfirmed: usize,
-        cost: f64,
-        cost_known: usize,
+        disagreements: usize,
+        closed_cost: Option<f64>,
+        open_cost: Option<f64>,
+        cost_unknown: usize,
+        /// Landed pieces among those in `closed_cost`.
+        landed_cost_known: usize,
         review_cost: f64,
         reviewed: bool,
     }
@@ -600,16 +668,18 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
             continue;
         };
         let landed = agg.landed.is_some();
+        // A landing closes a piece by itself; else only the factory knows.
+        let closed = landed || agg.reported.values().any(|&closed| closed);
         // Passed, and the factory has said nothing of the attempt that passed.
-        let unconfirmed = !landed
+        let unconfirmed = !closed
             && agg.latest.as_ref().is_some_and(|l| {
                 l.land
                     && match &l.request {
-                        Some(request) => !agg.reported.contains(request),
+                        Some(request) => !agg.reported.contains_key(request),
                         None => agg.reported.is_empty(),
                     }
             });
-        if let Some(named) = agg.landed {
+        if let Some((_, named)) = agg.landed {
             let judged = agg.latest.and_then(|l| l.row);
             if let Some(row) = named.or(judged).or(agg.row) {
                 by_row.entry(row).or_default().landed += 1;
@@ -620,17 +690,21 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
         r.rounds += agg.rounds;
         r.verdicts_by_order_id += agg.by_order_id;
         r.pieces_by_order_id += usize::from(matches!(piece, Piece::Order(_)));
+        r.landed_started += usize::from(landed);
+        r.open += usize::from(!closed);
         r.unconfirmed += usize::from(unconfirmed);
-        if landed {
-            r.landed_started += 1;
-            if !agg.cost_incomplete
-                && let Some(c) = agg.cost
-            {
-                r.cost += c;
-                r.cost_known += 1;
-                r.review_cost += agg.review_cost.unwrap_or(0.0);
-                r.reviewed |= agg.review_cost.is_some();
-            }
+        r.disagreements += usize::from(agg.disagreement);
+        let Some(cost) = agg.cost.filter(|_| !agg.cost_incomplete) else {
+            r.cost_unknown += 1;
+            continue;
+        };
+        if closed {
+            *r.closed_cost.get_or_insert(0.0) += cost;
+            r.landed_cost_known += usize::from(landed);
+            r.review_cost += agg.review_cost.unwrap_or(0.0);
+            r.reviewed |= agg.review_cost.is_some();
+        } else {
+            *r.open_cost.get_or_insert(0.0) += cost;
         }
     }
 
@@ -660,12 +734,18 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
                 landed_orders: p.landed,
                 pieces_started_here: p.started,
                 landed_when_started_here: p.landed_started,
+                open_pieces_started_here: p.open,
                 passed_unconfirmed_when_started_here: p.unconfirmed,
-                cost_per_landed_when_started_here: (p.cost_known > 0)
-                    .then(|| p.cost / p.cost_known as f64),
-                review_cost_per_landed_when_started_here: p
-                    .reviewed
-                    .then(|| p.review_cost / p.cost_known as f64),
+                cost_of_closed_pieces_started_here: p.closed_cost,
+                cost_of_open_pieces_started_here: p.open_cost,
+                pieces_cost_unknown_started_here: p.cost_unknown,
+                cost_per_landed_when_started_here: p
+                    .closed_cost
+                    .filter(|_| p.landed_cost_known > 0)
+                    .map(|cost| cost / p.landed_cost_known as f64),
+                review_cost_per_landed_when_started_here: (p.reviewed && p.landed_cost_known > 0)
+                    .then(|| p.review_cost / p.landed_cost_known as f64),
+                disagreements_started_here: p.disagreements,
                 review_rounds_per_order: if p.started > 0 {
                     p.rounds as f64 / p.started as f64
                 } else {
@@ -683,19 +763,29 @@ fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -
         unjoined_outcomes,
         runs_without_piece,
         old_form_runs: runs.old_form,
+        old_form_events: events.old_form,
         broken_lines: runs.broken,
     }
 }
 
 /// Back-compatible summary without verdict events.
 pub fn summarize(runs_path: &Path, results_path: &Path) -> Result<Vec<SummaryRow>> {
-    Ok(aggregate(load_entries(runs_path, results_path)?, &[], &[]).rows)
+    let runs = load_entries(runs_path, results_path)?;
+    Ok(aggregate(runs, &Events::default()).rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use caie::{VerdictEvent, append_verdict};
+
+    pub(super) fn verdict(order: &str, verdict: &str, by: &str, ts: u64) -> VerdictEvent {
+        let mut event = VerdictEvent::new(verdict, by, ts).unwrap();
+        event.order_id = Some(order.to_owned());
+        event.slice_id = Some("s".to_owned());
+        event.request_id = Some(by.to_owned());
+        event
+    }
 
     /// The factory's report that this order's piece landed.
     pub(super) fn land(events: &Path, order: &str, request: &str) {
@@ -763,17 +853,9 @@ mod tests {
             ),
         )
         .unwrap();
-        append_verdict(&events, &VerdictEvent::new("o-1", "FIX", "r1", 10).unwrap()).unwrap();
-        append_verdict(
-            &events,
-            &VerdictEvent::new("o-1", "LAND", "r1", 20).unwrap(),
-        )
-        .unwrap();
-        append_verdict(
-            &events,
-            &VerdictEvent::new("o-2", "LAND", "r2", 30).unwrap(),
-        )
-        .unwrap();
+        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r1", 10)).unwrap();
+        append_verdict(&events, &super::tests::verdict("o-1", "LAND", "r1", 20)).unwrap();
+        append_verdict(&events, &super::tests::verdict("o-2", "LAND", "r2", 30)).unwrap();
         land(&events, "o-1", "r1");
         land(&events, "o-2", "r2");
 
@@ -821,7 +903,7 @@ mod tests {
 #[cfg(test)]
 mod step2b_tests {
     use super::*;
-    use caie::{VerdictEvent, append_verdict};
+    use caie::append_verdict;
 
     #[test]
     fn landed_attributes_to_winning_offer_and_latest_verdict_wins() {
@@ -840,13 +922,9 @@ mod step2b_tests {
             ),
         )
         .unwrap();
-        append_verdict(&events, &VerdictEvent::new("o-1", "FIX", "r1", 10).unwrap()).unwrap();
-        append_verdict(
-            &events,
-            &VerdictEvent::new("o-1", "LAND", "r1", 20).unwrap(),
-        )
-        .unwrap();
-        append_verdict(&events, &VerdictEvent::new("o-1", "FIX", "r2", 30).unwrap()).unwrap();
+        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r1", 10)).unwrap();
+        append_verdict(&events, &super::tests::verdict("o-1", "LAND", "r1", 20)).unwrap();
+        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r2", 30)).unwrap();
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         let winner = rows
             .iter()
@@ -907,11 +985,7 @@ mod step2b_tests {
             ),
         )
         .unwrap();
-        append_verdict(
-            &events,
-            &VerdictEvent::new("o-mix", "LAND", "r1", 10).unwrap(),
-        )
-        .unwrap();
+        append_verdict(&events, &super::tests::verdict("o-mix", "LAND", "r1", 10)).unwrap();
         super::tests::land(&events, "o-mix", "r1");
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         assert_eq!(rows.len(), 1);

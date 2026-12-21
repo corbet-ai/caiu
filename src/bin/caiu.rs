@@ -81,6 +81,20 @@ fn warn_left_out(summary: &report::Summary) {
             summary.old_form_runs
         );
     }
+    if summary.old_form_events > 0 {
+        eprintln!(
+            "caiu: {} event line(s) from before the three ids; an old outcome proves no landing",
+            summary.old_form_events
+        );
+    }
+    let disagreements: usize = summary
+        .rows
+        .iter()
+        .map(|r| r.disagreements_started_here)
+        .sum();
+    if disagreements > 0 {
+        eprintln!("caiu: {disagreements} piece(s) have a FIX beside a LAND or a landing");
+    }
     for (what, unjoined) in [
         ("verdict", &summary.unjoined_verdicts),
         ("outcome", &summary.unjoined_outcomes),
@@ -151,7 +165,12 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fmt_cost(r.review_cost_per_landed_when_started_here),
                 r.pieces_started_here.to_string(),
                 r.landed_when_started_here.to_string(),
+                r.open_pieces_started_here.to_string(),
                 r.passed_unconfirmed_when_started_here.to_string(),
+                fmt_cost(r.cost_of_closed_pieces_started_here),
+                fmt_cost(r.cost_of_open_pieces_started_here),
+                r.pieces_cost_unknown_started_here.to_string(),
+                r.disagreements_started_here.to_string(),
                 r.landed_orders.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
                 r.verdicts_by_order_id.to_string(),
@@ -176,7 +195,12 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "review/landed",
                 "started-here",
                 "landed-started-here",
+                "open",
                 "passed-unconfirmed",
+                "closed-cost",
+                "open-cost",
+                "cost-unknown",
+                "disagreements",
                 "landed",
                 "rounds/order",
                 "verdicts-by-order-id",
