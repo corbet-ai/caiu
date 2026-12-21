@@ -190,11 +190,13 @@ either. A refusal of ours that the writer records as `harness_error` cannot be
 told from one of the offer's and counts.
 
 At `SKIP_AFTER_CONSECUTIVE_FAILURES = 3` the offer is **dropped**:
-`should_skip()` is true for `SKIP_PAUSE_SECONDS = 3600` after its last failure,
-or for the longer wait that failure names (`retry_after_secs`). `skip_until`
-says until when. After the pause the offer may be tried: an answer ends the
-drop, another failure of the offer, at any attempt, starts a new pause. Runs
-started side by side after a pause are not held back to one.
+`should_skip()` is true for `SKIP_PAUSE_SECONDS = 3600`, or for the longer wait
+its failure names (`retry_after_secs`); `skip_until` says until when. After the
+pause the offer may be tried. An answer ends the drop and sets the pause back. A
+try that fails too, at any attempt, starts a pause twice as long as the last, up
+to `SKIP_PAUSE_MAX_SECONDS = 86400`. A failure that comes while a pause still
+runs renews it without doubling. Runs started side by side after a pause are not
+held back to one.
 
 `should_skip()` is a recommendation: callers decide what to do with it; no
 ranking, scoring, or optimisation lives in `caiu`.

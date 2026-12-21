@@ -1,6 +1,8 @@
 use std::process::Command;
 
-use caiu::feedback::{SKIP_AFTER_CONSECUTIVE_FAILURES, SKIP_PAUSE_SECONDS, feedback};
+use caiu::feedback::{
+    SKIP_AFTER_CONSECUTIVE_FAILURES, SKIP_PAUSE_MAX_SECONDS, SKIP_PAUSE_SECONDS, feedback,
+};
 use caiu::report::summarize;
 
 #[test]
@@ -364,4 +366,51 @@ fn a_dropped_offer_gets_a_try_after_the_pause() {
     );
     let lines = [(); 3].map(|()| line(SKIP_PAUSE_SECONDS + 60, 1, &waited));
     assert_eq!(streak(&lines), (3, true));
+}
+
+/// `skip_until`, for failures of the offer at these times, then `after` lines.
+fn until(times: &[u64], after: &[String]) -> Option<u64> {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs.jsonl");
+    let mut lines: Vec<String> = times
+        .iter()
+        .map(|ts| {
+            format!(
+                r#"{{"ts":{ts},"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","seconds":1.0,"pass":false,"error":{{"kind":"timed_out"}}}}"#
+            )
+        })
+        .collect();
+    lines.extend_from_slice(after);
+    std::fs::write(&runs, format!("{}\n", lines.join("\n"))).unwrap();
+    feedback(&runs, &dir.path().join("none.jsonl")).unwrap()[0].skip_until
+}
+
+#[test]
+fn a_try_that_fails_too_doubles_the_pause_up_to_a_day() {
+    const HOUR: u64 = SKIP_PAUSE_SECONDS;
+    assert_eq!((HOUR, SKIP_PAUSE_MAX_SECONDS), (3600, 24 * 3600));
+    let mut times = vec![10, 10, 10];
+    assert_eq!(until(&times, &[]), Some(10 + HOUR));
+    // each try is made when the last pause is over
+    for pause in [2, 4, 8, 16, 24, 24] {
+        let try_at = until(&times, &[]).unwrap();
+        times.push(try_at);
+        assert_eq!(until(&times, &[]), Some(try_at + pause * HOUR), "{pause}");
+    }
+    // failures while a pause runs are no tries: the pause is renewed, not doubled
+    assert_eq!(until(&[10, 10, 10, 20, 30], &[]), Some(30 + HOUR));
+    // an answer sets it back
+    let answer = r#"{"ts":20000,"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","seconds":1.0,"pass":true}"#;
+    let again = |ts: u64| {
+        format!(
+            r#"{{"ts":{ts},"kind":"act","tier":"fast","account":"a","offer":"a/m/1","model":"m","seconds":1.0,"pass":false,"error":{{"kind":"timed_out"}}}}"#
+        )
+    };
+    let after = [
+        answer.to_owned(),
+        again(30_000),
+        again(30_000),
+        again(30_000),
+    ];
+    assert_eq!(until(&[10, 10, 10, 10 + HOUR], &after), Some(30_000 + HOUR));
 }

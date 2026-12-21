@@ -19,9 +19,11 @@ use crate::report::{
 /// Skip recommendation threshold: three first attempts in a row without an answer.
 pub const SKIP_AFTER_CONSECUTIVE_FAILURES: usize = 3;
 
-/// How long a dropped offer is left alone after its last failure, unless that failure named a
-/// longer wait.
+/// How long a dropped offer is first left alone, unless its failure named a longer wait.
 pub const SKIP_PAUSE_SECONDS: u64 = 3600;
+
+/// Every try after a pause that fails too doubles the pause, up to this.
+pub const SKIP_PAUSE_MAX_SECONDS: u64 = 86_400;
 
 /// Per-offer first-attempt feedback derived from the collapsed usage journal.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -43,7 +45,7 @@ pub struct OfferFeedback {
 
 impl OfferFeedback {
     /// True while the offer is dropped and its pause runs. After the pause it may be tried:
-    /// an answer ends the drop, another failure of the offer starts a new pause.
+    /// an answer ends the drop, another failure of the offer starts a pause twice as long.
     pub fn should_skip(&self) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -76,6 +78,7 @@ pub fn feedback_reading(
         first_passes: usize,
         consecutive_first_attempt_failures: usize,
         skip_until: Option<u64>,
+        pause: u64,
         last_outcome: Option<bool>,
     }
 
@@ -104,8 +107,17 @@ pub fn feedback_reading(
                         .error
                         .as_ref()
                         .and_then(|error| error.get("retry_after_secs")?.as_u64());
-                    let pause = named.unwrap_or(0).max(SKIP_PAUSE_SECONDS);
-                    slot.skip_until = Some(e.ts.saturating_add(pause));
+                    // Only a try made after the pause was over doubles it: runs that
+                    // fail side by side are one failure of the offer, not several tries.
+                    slot.pause = match slot.skip_until {
+                        None => SKIP_PAUSE_SECONDS,
+                        Some(until) if e.ts >= until => {
+                            (slot.pause * 2).min(SKIP_PAUSE_MAX_SECONDS)
+                        }
+                        Some(_) => slot.pause,
+                    };
+                    let until = e.ts.saturating_add(named.unwrap_or(0).max(slot.pause));
+                    slot.skip_until = slot.skip_until.max(Some(until));
                 }
             }
             Answer::Unknown => {}
