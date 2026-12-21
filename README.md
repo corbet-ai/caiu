@@ -13,6 +13,11 @@ events. The report gives attempts, the true first-pass rate (attempt 1 only),
 median seconds, cost per passed gate, and — joined with verdict events — cost
 per landed order and review rounds per order.
 
+A row is one `(kind, tier, offer)`. An order's verdicts, landed count, landed cost
+and review rounds count only in the row of its winning attempt (without a winner,
+of its first attempt that started), so an offer serving several kinds or tiers
+keeps separate numbers.
+
 ## CLI (`caiu report` and `caiu skip`)
 
 ```sh
@@ -75,8 +80,8 @@ wire contracts are vendored locally:
 - `src/verdicts.rs` (`VerdictEvent`, `append_verdict`, `load_verdicts`):
   canonical home is `caie` (`cai/e/`).
 
-Both local modules will be deduplicated once the `caih` and `caie` repositories
-land.
+Both repositories exist now; the local copies are still here and are to be
+replaced by dependencies on them.
 
 Not here: no optimiser, no dynamic ranking, no credential storage, no background
 polling daemon.

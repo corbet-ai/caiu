@@ -63,11 +63,11 @@ pub struct SummaryRow {
     pub cost_known_attempts: usize,
     /// Mean reported cost per gate-passing attempt; `None` when no pass reported a cost.
     pub cost_per_passed_gate: Option<f64>,
-    /// Orders (winners) of this offer that a reviewer marked `LAND`.
+    /// Orders whose winning attempt is in this row and that a reviewer marked `LAND`.
     pub landed_orders: usize,
     /// Mean total reported order cost over landed orders; `None` when no landed order has cost.
     pub cost_per_landed_order: Option<f64>,
-    /// Verdict events (LAND + FIX) per order, averaged over this offer's orders.
+    /// Verdict events (LAND + FIX) per order, averaged over this row's orders.
     pub review_rounds_per_order: f64,
 }
 
@@ -180,13 +180,14 @@ pub fn summarize_with_events(
     let entries = load_entries(runs_path, results_path)?;
     let verdicts = load_verdicts(events_path)?;
 
-    // Order -> (winning offer key, total reported cost, verdict rounds, latest verdict landed?)
+    // Order -> (winning row key, total reported cost, verdict rounds, latest verdict landed?)
     // Landed/rounds attribute to the WINNING attempt's (kind, tier, offer), never the first.
+    // The whole row key matters: one offer can serve several kinds or tiers.
     // A null attempt cost is unknown (never summed as 0.0); the latest verdict decides LAND:
     // a later FIX overrides an earlier LAND (sticky-LAND is wrong).
     #[derive(Default)]
     struct OrderAgg {
-        offer: String,
+        row: Option<(String, String, String)>,
         cost: Option<f64>,
         cost_incomplete: bool,
         rounds: usize,
@@ -197,11 +198,11 @@ pub fn summarize_with_events(
         let Some(order_id) = e.order_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let offer_key = entry_offer_key(e);
         let agg = orders.entry(order_id.to_owned()).or_default();
-        // Winning attempt's offer wins attribution; otherwise first-seen non-start_failed offer stands.
-        if e.winner || (agg.offer.is_empty() && !is_start_failed(e)) {
-            agg.offer = offer_key;
+        // Winning attempt's row wins attribution; otherwise first-seen non-start_failed row stands.
+        if e.winner || (agg.row.is_none() && !is_start_failed(e)) {
+            let (kind, tier, offer, _) = resolve_identity(e);
+            agg.row = Some((kind, tier, offer));
         }
         // Only completed, non-start_failed attempts contribute known cost; null stays unknown
         // and flags the order's total cost incomplete (never treated as 0.0).
@@ -281,18 +282,19 @@ pub fn summarize_with_events(
         slot.secs.push(e.seconds);
     }
 
-    // Attach order-level verdict aggregates to the WINNING attempt's offer.
-    let mut landed_by_offer: BTreeMap<String, (usize, f64, usize)> = BTreeMap::new();
-    let mut rounds_by_offer: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for agg in orders.values() {
-        if agg.offer.is_empty() {
+    // Attach order-level verdict aggregates to the WINNING attempt's (kind, tier, offer) row.
+    let mut landed_by_row: BTreeMap<(String, String, String), (usize, f64, usize)> =
+        BTreeMap::new();
+    let mut rounds_by_row: BTreeMap<(String, String, String), (usize, usize)> = BTreeMap::new();
+    for agg in orders.into_values() {
+        let Some(row) = agg.row else {
             continue;
-        }
-        let r = rounds_by_offer.entry(agg.offer.clone()).or_default();
+        };
+        let r = rounds_by_row.entry(row.clone()).or_default();
         r.0 += agg.rounds;
         r.1 += 1;
         if agg.landed {
-            let l = landed_by_offer.entry(agg.offer.clone()).or_default();
+            let l = landed_by_row.entry(row).or_default();
             l.0 += 1;
             if !agg.cost_incomplete
                 && let Some(c) = agg.cost
@@ -305,9 +307,10 @@ pub fn summarize_with_events(
 
     Ok(groups
         .into_iter()
-        .map(|((kind, tier, offer), acc)| {
-            let landed = landed_by_offer.get(&offer).copied().unwrap_or_default();
-            let rounds = rounds_by_offer.get(&offer).copied().unwrap_or_default();
+        .map(|(row, acc)| {
+            let landed = landed_by_row.get(&row).copied().unwrap_or_default();
+            let rounds = rounds_by_row.get(&row).copied().unwrap_or_default();
+            let (kind, tier, offer) = row;
             SummaryRow {
                 kind,
                 tier,

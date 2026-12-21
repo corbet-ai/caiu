@@ -178,3 +178,58 @@ fn report_malformed_jsonl_prints_file_and_line_and_exits_1() {
         "error must name file and line, got: {stderr}"
     );
 }
+
+/// One offer serving two kinds: a verdict counts in the row of the order it was given for.
+#[test]
+fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs.jsonl");
+    let events = dir.path().join("events.jsonl");
+    let line = |kind: &str, tier: &str, order: &str, pass: bool, cost: f64| {
+        format!(
+            r#"{{"kind":"{kind}","tier":"{tier}","account":"acc","offer":"acc/m1/a1","order_id":"{order}","model":"m1","attempt":1,"pass":{pass},"seconds":1.0,"cost":{cost},"winner":{pass}}}"#
+        )
+    };
+    let journal = [
+        line("act", "fast", "o-1", true, 1.0),
+        line("rote", "fast", "o-2", false, 2.0),
+        line("act", "deep", "o-3", true, 4.0),
+    ]
+    .join("\n");
+    std::fs::write(&runs, format!("{journal}\n")).unwrap();
+    for (order, verdict, ts) in [
+        ("o-1", "LAND", 10),
+        ("o-2", "FIX", 20),
+        ("o-2", "FIX", 30),
+        ("o-3", "FIX", 40),
+    ] {
+        append_verdict(
+            &events,
+            &VerdictEvent::new(order, verdict, "rev", ts).unwrap(),
+        )
+        .unwrap();
+    }
+
+    let rows = caiu::report::summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events)
+        .unwrap();
+    let got: Vec<(&str, &str, usize, Option<f64>, f64)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.kind.as_str(),
+                r.tier.as_str(),
+                r.landed_orders,
+                r.cost_per_landed_order,
+                r.review_rounds_per_order,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("act", "deep", 0, None, 1.0),
+            ("act", "fast", 1, Some(1.0), 1.0),
+            ("rote", "fast", 0, None, 2.0),
+        ]
+    );
+}
