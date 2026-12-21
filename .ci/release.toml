@@ -1,0 +1,12 @@
+schema = 1
+
+[[program]]
+name = "caiu"
+kind = "binary"
+product = true
+version = "Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "caiu-release-build"]
+
+[program.artifacts]
+linux-x86_64 = ["caiu-v{version}-x86_64-unknown-linux-musl"]

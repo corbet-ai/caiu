@@ -1,0 +1,30 @@
+[package]
+name = "caiu"
+version = "0.1.0"
+edition = "2024"
+description = "caiu: Usage for the cai family — run journal and first-pass reporting per kind, tier and offer"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+publish = false
+
+[[bin]]
+name = "caiu"
+path = "src/bin/caiu.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+libc = "0.2.192"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.cargo]
+# Declared for the journal/report code that lands in the next slice; unused in the scaffold.
+unused_dependencies = "allow"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
