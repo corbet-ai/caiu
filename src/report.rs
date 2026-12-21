@@ -576,7 +576,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
             *unjoined_outcomes.entry(Unjoined::NeverStarted).or_default() += 1;
             continue;
         }
-        let closed = o.extra.get("slice_closed").and_then(|v| v.as_bool()) == Some(true);
+        let closed = o.slice_closed == Some(true);
         agg.reported.insert(o.request_id.clone(), closed);
         agg.disagreement |= o.disagreement;
         if o.landed_commit.is_some() {
