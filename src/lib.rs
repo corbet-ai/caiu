@@ -48,6 +48,7 @@ pub struct RunRecord {
     pub pools: Vec<String>,
     pub attempt: u8,
     /// What was asked for: the factory's order, or for a run of its own one `cai run`.
+    /// A line with an `order_id` and without `slice_id` and `request_id` is of the old form.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub order_id: String,
     /// The one piece of the order that lands. Rounds and cost per landed piece are counted

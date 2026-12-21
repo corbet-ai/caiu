@@ -10,9 +10,9 @@ Usage for the `cai` family: the run journal and first-pass reporting.
 `runs.jsonl`) and first-pass reporting (`report::summarize` /
 `report::summarize_with_events`) per kind, tier and offer, joined with verdict
 events. The report gives attempts, the true first-pass rate (attempt 1 only),
-median seconds, cost per passed gate, and — joined with verdict events — what it
-costs to start a piece with this offer until it lands, and review rounds per
-piece.
+median seconds, cost per passed gate, and — joined with verdict and outcome
+events — what it costs to start a piece with this offer until it lands, and
+review rounds per piece.
 
 A row is one `(kind, tier, offer)`, so an offer serving several kinds or tiers
 keeps separate numbers.
@@ -35,7 +35,26 @@ A verdict counts for the piece of the request it names. Else:
 |---|---|---|
 | names a request no run names | runs without a slice id, none with a request id | those, by order id |
 | names no request | one piece | that piece, by order id |
-| anything else | several pieces, or only other requests | nothing; `caiu report` says how many on standard error |
+| anything else | several pieces, or only other requests | nothing |
+| any | only runs that never started | nothing |
+
+An outcome belongs to the piece of its request, else of its `order_id` and
+`slice_id`, else to the old runs of its order.
+
+## Nothing is dropped silently
+
+On standard error `caiu report` says how many verdicts and outcomes count in no
+row, each with its reason (no build run carries the order; the piece has only
+runs that never started; the order has several pieces or only other requests).
+
+A journal never fails as a whole for one line of the run files. A line that
+cannot be read is named with its file and number and counted; it is in no figure,
+so a cost it held is missing. `caiu skip` names such lines too. A line of the old
+form, an `order_id` without `slice_id` and `request_id`, is read and counted.
+`report::summarize_joined` returns all of this to a library caller.
+
+In `events.jsonl` a line that cannot be read still fails the report: `caie` has
+no tolerant read yet.
 
 The report says when it used `order_id`: `verdicts_by_order_id` and
 `pieces_by_order_id` in JSON, the columns `verdicts-by-order-id` and
@@ -52,11 +71,18 @@ blamed for it, and a cheap offer that always needs rescue shows.
 | Field | Over | Says |
 |---|---|---|
 | `attempts`, `first_pass_rate`, `total_cost` | the row's own runs | what this offer did itself |
-| `landed_orders` | pieces landed by an attempt of this row | who finished them |
+| `landed_orders` | pieces the factory reported landed, by an attempt of this row | who finished them |
 | `pieces_started_here` | pieces first built here | |
-| `landed_when_started_here` | of those, the landed ones | |
+| `landed_when_started_here` | of those, the ones reported landed | |
+| `passed_unconfirmed_when_started_here` | of those, the ones whose latest verdict is `LAND` with no outcome for that attempt | passed, landing not confirmed; in no cost per landed |
 | `cost_per_landed_when_started_here` | of those, the ones with a fully reported cost | mean cost of one, reviews included |
 | `review_cost_per_landed_when_started_here` | the same pieces | the reviews' part of that mean; `null` without a review run |
+
+**Only an outcome the factory reported proves a landing.** A `LAND` verdict is a
+reviewer's word. A piece is landed when an outcome of one of its attempts carries
+a `landed_commit`, whatever the verdicts say; with a `not_landed_reason` it is
+not. While the attempt the latest verdict passed has no outcome, the piece is
+counted as passed, landing not confirmed.
 
 A piece's cost is unknown (and left out of the mean) when any run at it reported
 no cost or was killed. What pieces that never landed cost is in no per-landed
@@ -86,7 +112,7 @@ current working directory. When no runs or results exist, `caiu report` prints
 
 Text mode renders left-aligned columns:
 
-`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
+`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `passed-unconfirmed`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 
@@ -127,7 +153,7 @@ Records carry structured fields only, never free text.
 `request_id`, `step` and `reviews` are new, optional and written only when set.
 
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
-crate, which owns its shape and its file lock; outcome lines in it are read past.
+crate, which owns its shape and its file lock.
 
 ## Vendored contracts
 

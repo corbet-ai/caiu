@@ -58,6 +58,39 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
     Ok(parsed)
 }
 
+fn warn_broken(broken: &[report::BrokenLine]) {
+    for line in broken {
+        eprintln!(
+            "caiu: {}:{}: broken line, in no figure: {}",
+            line.path.display(),
+            line.line,
+            line.reason
+        );
+    }
+    if !broken.is_empty() {
+        eprintln!("caiu: {} broken line(s)", broken.len());
+    }
+}
+
+/// Everything the report left out or took in an old way, on standard error.
+fn warn_left_out(summary: &report::Summary) {
+    warn_broken(&summary.broken_lines);
+    if summary.old_form_runs > 0 {
+        eprintln!(
+            "caiu: {} run line(s) of the old form (order_id without slice_id and request_id)",
+            summary.old_form_runs
+        );
+    }
+    for (what, unjoined) in [
+        ("verdict", &summary.unjoined_verdicts),
+        ("outcome", &summary.unjoined_outcomes),
+    ] {
+        for (reason, count) in unjoined {
+            eprintln!("caiu: {count} {what}(s) not counted: {reason}");
+        }
+    }
+}
+
 fn run_report(args: ReportArgs) -> ExitCode {
     let summary = match report::summarize_joined(&args.runs, &args.results, &args.events) {
         Ok(summary) => summary,
@@ -67,12 +100,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
         }
     };
 
-    if summary.unjoined_verdicts > 0 {
-        eprintln!(
-            "caiu: {} verdict(s) match no single run of their order and are not counted",
-            summary.unjoined_verdicts
-        );
-    }
+    warn_left_out(&summary);
     if summary.runs_without_piece > 0 {
         eprintln!(
             "caiu: {} review, check or other run(s) belong to no piece with a build attempt; \
@@ -123,6 +151,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fmt_cost(r.review_cost_per_landed_when_started_here),
                 r.pieces_started_here.to_string(),
                 r.landed_when_started_here.to_string(),
+                r.passed_unconfirmed_when_started_here.to_string(),
                 r.landed_orders.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
                 r.verdicts_by_order_id.to_string(),
@@ -147,6 +176,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "review/landed",
                 "started-here",
                 "landed-started-here",
+                "passed-unconfirmed",
                 "landed",
                 "rounds/order",
                 "verdicts-by-order-id",
@@ -199,8 +229,11 @@ struct SkipJsonRow<'a> {
 }
 
 fn run_skip(args: SkipArgs) -> ExitCode {
-    let rows = match feedback::feedback(&args.runs, &args.results) {
-        Ok(rows) => rows,
+    let rows = match feedback::feedback_reading(&args.runs, &args.results) {
+        Ok((rows, broken)) => {
+            warn_broken(&broken);
+            rows
+        }
         Err(err) => {
             eprintln!("caiu: {err:#}");
             return ExitCode::from(1);

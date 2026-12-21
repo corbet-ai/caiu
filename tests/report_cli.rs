@@ -53,6 +53,7 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         &VerdictEvent::new("o-1", "LAND", "rev-a", 20).unwrap(),
     )
     .unwrap();
+    land(&events, "o-1");
 
     let text_out = Command::new(env!("CARGO_BIN_EXE_caiu"))
         .args([
@@ -137,6 +138,7 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         "landed_orders",
         "pieces_started_here",
         "landed_when_started_here",
+        "passed_unconfirmed_when_started_here",
         "cost_per_landed_when_started_here",
         "review_cost_per_landed_when_started_here",
         "review_rounds_per_order",
@@ -164,23 +166,6 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
     assert!(retry_row["total_cost"].is_null());
     assert!(retry_row["cost_per_passed_gate"].is_null());
     assert!(retry_row["cost_per_landed_when_started_here"].is_null());
-}
-
-#[test]
-fn report_malformed_jsonl_prints_file_and_line_and_exits_1() {
-    let dir = tempfile::tempdir().unwrap();
-    let runs = dir.path().join("runs.jsonl");
-    std::fs::write(&runs, "{not json}\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_caiu"))
-        .args(["report", "--runs", runs.to_str().unwrap()])
-        .output()
-        .expect("caiu report runs");
-    assert_eq!(output.status.code(), Some(1), "malformed JSON must exit 1");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("runs.jsonl:1"),
-        "error must name file and line, got: {stderr}"
-    );
 }
 
 /// One offer serving two kinds: a verdict counts in the row of the order it was given for.
@@ -213,6 +198,7 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
         )
         .unwrap();
     }
+    land(&events, "o-1");
 
     let rows = caiu::report::summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events)
         .unwrap();
@@ -236,6 +222,25 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
             ("rote", "fast", 0, None, 2.0),
         ]
     );
+}
+
+/// The factory's report of one attempt: landed, or never.
+fn outcome(order: &str, slice: &str, request: &str, landed: bool) -> String {
+    let end = if landed {
+        r#""landed_commit":"3333333333333333333333333333333333333333""#
+    } else {
+        r#""not_landed_reason":"the check was red""#
+    };
+    format!(
+        r#"{{"version":1,"event":"outcome","order_id":"{order}","slice_id":"{slice}","request_id":"{request}",{end},"ts":99}}"#
+    )
+}
+
+/// Append a landed report for `order` to the events file.
+fn land(events: &std::path::Path, order: &str) {
+    let report = outcome(order, "s", &format!("req-{order}"), true);
+    let report = caie::OutcomeEvent::from_report(&report).unwrap();
+    caie::record_outcome(events, &report, 99).unwrap();
 }
 
 /// One report row: `(kind, attempts, landed when started here, its cost, rounds per piece,
@@ -366,6 +371,7 @@ fn cost_per_landed_piece_holds_every_attempt_at_it() {
         &[
             verdict("o-1", "FIX", 10, "req-1"),
             verdict("o-1", "LAND", 20, "req-3"),
+            outcome("o-1", "s-1", "req-3", true),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -385,6 +391,7 @@ fn the_cost_of_a_piece_goes_to_the_offer_it_was_started_with() {
         &[
             verdict("o-1", "FIX", 10, "req-1"),
             verdict("o-1", "LAND", 20, "req-2"),
+            outcome("o-1", "s-1", "req-2", true),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -437,7 +444,10 @@ fn the_first_build_attempt_is_the_earliest_one_that_started() {
                 &format!(r#""ts":3,{}"#, failed(4)),
             ),
         ],
-        &[verdict("o-1", "LAND", 10, "req-2")],
+        &[
+            verdict("o-1", "LAND", 10, "req-2"),
+            outcome("o-1", "s-1", "req-2", true),
+        ],
     );
     let started: Vec<(String, u64, Option<f64>)> = journal
         .json()
@@ -483,6 +493,7 @@ fn a_review_run_is_part_of_the_cost_and_also_shown_on_its_own() {
         &[
             verdict("o-1", "FIX", 10, "req-1"),
             verdict("o-1", "LAND", 20, "req-2"),
+            outcome("o-1", "s-1", "req-2", true),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -507,7 +518,10 @@ fn records_without_a_step_count_as_build_attempts_and_the_report_says_how_many()
             run("act", ("o-1", "s-1", "req-1"), &failed(1)),
             run("act", ("o-1", "s-1", "req-2"), &passed(2)),
         ],
-        &[verdict("o-1", "LAND", 10, "req-2")],
+        &[
+            verdict("o-1", "LAND", 10, "req-2"),
+            outcome("o-1", "s-1", "req-2", true),
+        ],
     );
     let json = journal.json();
     assert_eq!(json[0]["runs_without_step"], 2);
@@ -546,6 +560,8 @@ fn slices_are_counted_apart_also_when_two_orders_name_one_alike() {
             verdict("o-1", "LAND", 10, "req-1"),
             verdict("o-1", "FIX", 20, "req-2"),
             verdict("o-2", "LAND", 30, "req-3"),
+            outcome("o-1", "s-1", "req-1", true),
+            outcome("o-2", "s-1", "req-3", true),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -577,6 +593,9 @@ fn order_id_is_the_fallback_for_old_records_and_the_report_says_so() {
             verdict("o-2", "LAND", 20, ""),
             verdict("o-3", "FIX", 30, ""),
             verdict("o-3", "LAND", 40, ""),
+            outcome("o-1", "s", "req-1", true),
+            outcome("o-2", "s-2", "req-2", true),
+            outcome("o-3", "s", "req-3", true),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -614,7 +633,11 @@ fn a_verdict_that_fits_several_pieces_or_another_request_counts_nowhere() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("2 verdict(s) match no single run"),
+        stderr.contains("2 verdict(s) not counted: the order has several pieces"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("1 verdict(s) not counted: no build run carries the order"),
         "{stderr}"
     );
 }
@@ -630,22 +653,120 @@ fn a_killed_attempt_is_counted_and_leaves_the_cost_of_its_piece_unknown() {
             ),
             run("act", ("o-1", "s-1", "req-2"), &passed(2)),
         ],
-        &[verdict("o-1", "LAND", 10, "req-2")],
+        &[
+            verdict("o-1", "LAND", 10, "req-2"),
+            outcome("o-1", "s-1", "req-2", true),
+        ],
     );
     let (rows, stderr) = journal.report();
     assert_eq!(rows, [row("act", 2, 1, None, 1.0, (0, 0))], "{stderr}");
 }
 
 #[test]
-fn an_outcome_line_among_the_verdicts_is_read_past() {
+fn only_an_outcome_proves_a_landing() {
+    // Per case: the row, its verdicts and outcomes, then (landed, passed unconfirmed).
     let journal = Journal::new(
-        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
         &[
+            run("passed", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("refused", ("o-2", "s-2", "req-2"), &passed(2)),
+            run("overruled", ("o-3", "s-3", "req-3"), &passed(4)),
+            run("retried", ("o-4", "s-4", "req-4"), &passed(8)),
+            run("retried", ("o-4", "s-4", "req-5"), &passed(16)),
+            run("silent", ("o-5", "s-5", "req-6"), &passed(32)),
+        ],
+        &[
+            // a LAND nobody reported anything about
             verdict("o-1", "LAND", 10, "req-1"),
-            r#"{"version":1,"event":"outcome","order_id":"o-1","slice_id":"s-1","request_id":"req-1","not_landed_reason":"the check was red","ts":20}"#
-                .to_owned(),
+            // a LAND, and the factory says it never landed
+            verdict("o-2", "LAND", 20, "req-2"),
+            outcome("o-2", "s-2", "req-2", false),
+            // the factory landed it, whatever the latest verdict says
+            verdict("o-3", "FIX", 30, "req-3"),
+            outcome("o-3", "s-3", "req-3", true),
+            // the first attempt never landed; nothing is known of the second
+            outcome("o-4", "s-4", "req-4", false),
+            verdict("o-4", "LAND", 40, "req-5"),
+            // landed with no verdict in the journal
+            outcome("o-5", "s-5", "req-6", true),
         ],
     );
+    let got: Vec<(String, u64, u64, Option<f64>)> = journal
+        .json()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_owned(),
+                r["landed_orders"].as_u64().unwrap(),
+                r["passed_unconfirmed_when_started_here"].as_u64().unwrap(),
+                r["cost_per_landed_when_started_here"].as_f64(),
+            )
+        })
+        .collect();
+    let of = |kind: &str, landed, unconfirmed, cost| (kind.to_owned(), landed, unconfirmed, cost);
+    assert_eq!(
+        got,
+        [
+            of("overruled", 1, 0, Some(4.0)),
+            of("passed", 0, 1, None),
+            of("refused", 0, 0, None),
+            of("retried", 0, 1, None),
+            of("silent", 1, 0, Some(32.0)),
+        ]
+    );
+}
+
+#[test]
+fn nothing_is_dropped_without_being_counted_and_named() {
+    let journal = Journal::new(
+        &[
+            run(
+                "act",
+                ("o-1", "s-1", "req-1"),
+                r#""pass":false,"error":{"kind":"start_failed"}"#,
+            ),
+            run("act", ("o-2", "s-2", "req-2"), &passed(1)),
+        ],
+        &[
+            verdict("o-1", "LAND", 10, "req-1"),
+            verdict("o-7", "LAND", 20, "req-7"),
+            verdict("o-2", "LAND", 30, "req-9"),
+            outcome("o-1", "s-1", "req-1", true),
+            outcome("o-8", "s-8", "req-8", true),
+        ],
+    );
+    let (_, stderr) = journal.report();
+    for line in [
+        "1 verdict(s) not counted: no build run carries the order",
+        "1 verdict(s) not counted: the piece has only runs that never started",
+        "1 verdict(s) not counted: the order has several pieces or only other requests",
+        "1 outcome(s) not counted: no build run carries the order",
+        "1 outcome(s) not counted: the piece has only runs that never started",
+    ] {
+        assert!(stderr.contains(line), "missing {line:?} in {stderr}");
+    }
+}
+
+#[test]
+fn old_and_broken_run_lines_are_counted_and_the_report_goes_on() {
+    let journal = Journal::new(
+        &[
+            run("act", ("o-1", "", ""), &passed(1)),
+            "{not json}".to_owned(),
+            r#"{"ts":1,"model":"m1"}"#.to_owned(),
+            run("act", ("o-2", "s-2", "req-2"), &passed(2)),
+            // a run outside a job has no ids and is not of the old form
+            run("act", ("", "", ""), &passed(4)),
+        ],
+        &[],
+    );
     let (rows, stderr) = journal.report();
-    assert_eq!(rows, [row("act", 1, 1, Some(1.0), 1.0, (0, 0))], "{stderr}");
+    assert_eq!(rows, [row("act", 3, 0, None, 0.0, (0, 1))], "{stderr}");
+    for part in [
+        "runs.jsonl:2: broken line",
+        "runs.jsonl:3: broken line",
+        "2 broken line(s)",
+        "1 run line(s) of the old form",
+    ] {
+        assert!(stderr.contains(part), "missing {part:?} in {stderr}");
+    }
 }

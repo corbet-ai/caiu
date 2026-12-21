@@ -1,16 +1,23 @@
 //! `caiu report`: per kind, tier and offer — attempts, true first-pass rate (attempt 1 only),
-//! median seconds, cost per passed gate, and (joined with verdict events) what it costs to
-//! START a piece with this offer until it lands, and review rounds per piece.
+//! median seconds, cost per passed gate, and (joined with verdict and outcome events) what it
+//! costs to START a piece with this offer until it lands, and review rounds per piece.
+//!
+//! Only an outcome the factory reported proves a landing: a `LAND` verdict is a reviewer's
+//! word, counted apart as "passed, landing not confirmed" while no outcome says.
 //!
 //! An "order" in the report's columns is one piece that lands: a slice (`slice_id`), with
 //! every run at it, or for records without a slice id the `order_id`. A verdict is joined
 //! to a run by `request_id`, else by `order_id`.
+//!
+//! A journal never fails as a whole for one line: what cannot be used is counted and named
+//! in [`Summary`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use caie::{VerdictEvent, load_verdicts};
+use caie::{Event, OutcomeEvent, VerdictEvent, load_events};
 use serde::{Deserialize, Serialize};
 
 use crate::Step;
@@ -78,13 +85,16 @@ pub struct SummaryRow {
     pub cost_known_attempts: usize,
     /// Mean reported cost per gate-passing attempt; `None` when no pass reported a cost.
     pub cost_per_passed_gate: Option<f64>,
-    /// Pieces a reviewer marked `LAND` whose landing attempt is in this row.
+    /// Pieces the factory reported landed whose landing attempt is in this row.
     pub landed_orders: usize,
     /// Pieces whose first build attempt is in this row. The fields down to
     /// `review_rounds_per_order` are over these pieces, whoever finished them.
     pub pieces_started_here: usize,
-    /// Of those, the ones that landed.
+    /// Of those, the ones the factory reported landed.
     pub landed_when_started_here: usize,
+    /// Of those, the ones whose latest verdict is `LAND` with no outcome for that attempt:
+    /// passed, landing not confirmed. In no cost per landed.
+    pub passed_unconfirmed_when_started_here: usize,
     /// Mean cost of those landed pieces, every run at them included, reviews too; `None`
     /// when no one of them has a fully reported cost.
     pub cost_per_landed_when_started_here: Option<f64>,
@@ -102,16 +112,51 @@ pub struct SummaryRow {
     pub runs_without_step: usize,
 }
 
-/// The rows of a report, and the verdicts that could not be given to one of them.
+/// The rows of a report, and everything that could not be given to one of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     pub rows: Vec<SummaryRow>,
-    /// Verdicts whose order has runs, but no single one they can be said to judge: they
-    /// count in no row.
-    pub unjoined_verdicts: usize,
+    /// Verdicts that count in no row, by reason.
+    pub unjoined_verdicts: BTreeMap<Unjoined, usize>,
+    /// Outcomes that count in no row, by reason.
+    pub unjoined_outcomes: BTreeMap<Unjoined, usize>,
     /// Runs of a step other than build that belong to no piece with a build attempt: their
     /// cost is in their own row, but in no piece.
     pub runs_without_piece: usize,
+    /// Run lines of the old form: an `order_id` without `slice_id` and `request_id`.
+    pub old_form_runs: usize,
+    /// Run lines that could not be read: they are in no figure.
+    pub broken_lines: Vec<BrokenLine>,
+}
+
+/// Why a verdict or an outcome counts in no row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unjoined {
+    /// No build run carries its order.
+    NoRun,
+    /// Its piece has only runs that never started.
+    NeverStarted,
+    /// Its order has several pieces, or only other requests: none can be said to be meant.
+    Unclear,
+}
+
+impl fmt::Display for Unjoined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoRun => "no build run carries the order",
+            Self::NeverStarted => "the piece has only runs that never started",
+            Self::Unclear => "the order has several pieces or only other requests",
+        })
+    }
+}
+
+/// A line of a run journal that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenLine {
+    pub path: PathBuf,
+    /// Counted from 1.
+    pub line: usize,
+    pub reason: String,
 }
 
 /// One piece that lands, with every attempt at it: a slice of an order, or for records
@@ -149,20 +194,38 @@ fn run_ids(e: &Entry) -> Option<(String, String, String)> {
         .then(|| (order.to_owned(), slice.to_owned(), request.to_owned()))
 }
 
-fn read_jsonl(path: &Path, out: &mut Vec<Entry>) -> Result<()> {
+/// What the run files hold.
+#[derive(Default)]
+pub(crate) struct Runs {
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) old_form: usize,
+    pub(crate) broken: Vec<BrokenLine>,
+}
+
+fn read_jsonl(path: &Path, out: &mut Runs) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    for (idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    for (idx, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let entry: Entry = serde_json::from_str(trimmed)
-            .with_context(|| format!("{}:{}: malformed JSON line", path.display(), idx + 1))?;
-        out.push(entry);
+        match serde_json::from_slice::<Entry>(line) {
+            Ok(entry) => {
+                let without = |id| non_empty(id).is_none();
+                out.old_form += usize::from(
+                    !without(&entry.order_id)
+                        && (without(&entry.slice_id) || without(&entry.request_id)),
+                );
+                out.entries.push(entry);
+            }
+            Err(err) => out.broken.push(BrokenLine {
+                path: path.to_owned(),
+                line: idx + 1,
+                reason: err.to_string(),
+            }),
+        }
     }
     Ok(())
 }
@@ -218,10 +281,11 @@ fn entry_offer_key(e: &Entry) -> String {
 
 /// Load `runs_path` and `results_path`, collapsing in-flight intent lines with their
 /// matching completed `(order_id, attempt, offer)` line (excluding `start_failed`).
-pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Vec<Entry>> {
-    let mut raw_entries = Vec::new();
-    read_jsonl(runs_path, &mut raw_entries)?;
-    read_jsonl(results_path, &mut raw_entries)?;
+pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs> {
+    let mut runs = Runs::default();
+    read_jsonl(runs_path, &mut runs)?;
+    read_jsonl(results_path, &mut runs)?;
+    let raw_entries = std::mem::take(&mut runs.entries);
 
     // Collapse in-flight intent lines with the completed line of the SAME (ids, attempt,
     // offer): exclude `start_failed` so a rewound candidate-1 start_failed never shadows
@@ -237,14 +301,16 @@ pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Vec<
         .filter(|e| !e.inflight && !is_start_failed(e))
         .filter_map(attempt_key)
         .collect();
-    Ok(raw_entries
+    runs.entries = raw_entries
         .into_iter()
         .filter(|e| !(e.inflight && attempt_key(e).is_some_and(|k| has_completed.contains(&k))))
-        .collect())
+        .collect();
+    Ok(runs)
 }
 
-/// Aggregate `runs_path` and `results_path` by `(kind, tier, offer)`, joining verdicts from
-/// `events_path` (may be missing). First-pass rate is strictly scoped to `attempt == 1`.
+/// Aggregate `runs_path` and `results_path` by `(kind, tier, offer)`, joining verdicts and
+/// outcomes from `events_path` (may be missing). First-pass rate is strictly scoped to
+/// `attempt == 1`. [`summarize_joined`] also says what was left out.
 pub fn summarize_with_events(
     runs_path: &Path,
     results_path: &Path,
@@ -253,18 +319,26 @@ pub fn summarize_with_events(
     Ok(summarize_joined(runs_path, results_path, events_path)?.rows)
 }
 
-/// [`summarize_with_events`], also counting the verdicts no row could take.
+/// [`summarize_with_events`], also counting what no row could take.
 pub fn summarize_joined(
     runs_path: &Path,
     results_path: &Path,
     events_path: &Path,
 ) -> Result<Summary> {
-    let entries = load_entries(runs_path, results_path)?;
-    let verdicts = load_verdicts(events_path)?;
-    Ok(aggregate(entries, &verdicts))
+    let runs = load_entries(runs_path, results_path)?;
+    let mut verdicts = Vec::new();
+    let mut outcomes = Vec::new();
+    for event in load_events(events_path)? {
+        match event {
+            Event::Verdict(verdict) => verdicts.push(verdict),
+            Event::Outcome(outcome) => outcomes.push(outcome),
+        }
+    }
+    Ok(aggregate(runs, &verdicts, &outcomes))
 }
 
-fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
+fn aggregate(runs: Runs, verdicts: &[VerdictEvent], outcomes: &[OutcomeEvent]) -> Summary {
+    let entries = runs.entries;
     /// One build attempt at a piece: where a verdict that names it counts.
     struct Request {
         piece: Piece,
@@ -284,8 +358,19 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         review_cost: Option<f64>,
         rounds: usize,
         by_order_id: usize,
-        /// `(ts, file order, landed, row of the judged request)` of the latest verdict.
-        latest: Option<(u64, usize, bool, Option<RowKey>)>,
+        /// The latest verdict.
+        latest: Option<Judged>,
+        /// Requests the factory reported an outcome for.
+        reported: BTreeSet<String>,
+        /// Set by an outcome with a landed commit: the row of the attempt it names.
+        landed: Option<Option<RowKey>>,
+    }
+    /// What the latest verdict of a piece said, and of which attempt.
+    struct Judged {
+        at: (u64, usize),
+        land: bool,
+        request: Option<String>,
+        row: Option<RowKey>,
     }
     impl PieceAgg {
         /// Every run that started costs money, refused ones and reviews included. A cost
@@ -360,36 +445,82 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         }
     }
 
+    // Why nothing could take a verdict or an outcome of this order.
+    let unjoined = |order_id: &str| {
+        if in_order.contains_key(order_id) {
+            Unjoined::Unclear
+        } else {
+            Unjoined::NoRun
+        }
+    };
+    // Only runs from before request ids can be meant by a request no run names.
+    let old_runs = |pieces: &BTreeMap<Piece, PieceAgg>, order_id: &str| {
+        let order = Piece::Order(order_id.to_owned());
+        pieces
+            .get(&order)
+            .is_some_and(|p| !p.has_requests)
+            .then_some(order)
+    };
+
     // A verdict counts for the piece of the request it names; else the order id decides.
-    // The latest verdict of a piece (max ts; ties broken by file order) says whether it
-    // landed: a later FIX overrides an earlier LAND.
+    // The latest verdict of a piece (max ts; ties broken by file order) is the one that
+    // says whether it passed: a later FIX overrides an earlier LAND.
     let none = BTreeSet::new();
-    let mut unjoined_verdicts = 0;
+    let mut unjoined_verdicts = BTreeMap::new();
     for (idx, v) in verdicts.iter().enumerate() {
         let siblings = in_order.get(&v.order_id).unwrap_or(&none);
         let named = v.request_id.as_ref().and_then(|id| requests.get(id));
-        let (piece, judged_row) = match (named, &v.request_id) {
-            (Some(request), _) => (Some(&request.piece), request.row.clone()),
-            // It names a request no run has: only runs from before request ids can be it.
-            (None, Some(_)) => {
-                let order = Piece::Order(v.order_id.clone());
-                let old = pieces.get(&order).is_some_and(|p| !p.has_requests);
-                (siblings.get(&order).filter(|_| old), None)
-            }
-            (None, None) => (siblings.first().filter(|_| siblings.len() == 1), None),
+        let (piece, row) = match (named, &v.request_id) {
+            (Some(request), _) => (Some(request.piece.clone()), request.row.clone()),
+            (None, Some(_)) => (old_runs(&pieces, &v.order_id), None),
+            (None, None) => (
+                siblings.first().filter(|_| siblings.len() == 1).cloned(),
+                None,
+            ),
         };
-        let Some(agg) = piece.and_then(|p| pieces.get_mut(p)) else {
-            unjoined_verdicts += usize::from(!siblings.is_empty());
+        let Some(agg) = piece.and_then(|p| pieces.get_mut(&p)) else {
+            *unjoined_verdicts.entry(unjoined(&v.order_id)).or_default() += 1;
             continue;
         };
+        if agg.start.is_none() {
+            *unjoined_verdicts.entry(Unjoined::NeverStarted).or_default() += 1;
+            continue;
+        }
         agg.rounds += 1;
         agg.by_order_id += usize::from(named.is_none());
-        if agg
-            .latest
-            .as_ref()
-            .is_none_or(|l| (v.ts, idx) >= (l.0, l.1))
-        {
-            agg.latest = Some((v.ts, idx, v.verdict == "LAND", judged_row));
+        let at = (v.ts, idx);
+        if agg.latest.as_ref().is_none_or(|l| at >= l.at) {
+            agg.latest = Some(Judged {
+                at,
+                land: v.verdict == "LAND",
+                request: v.request_id.clone(),
+                row,
+            });
+        }
+    }
+
+    // An outcome belongs to the piece of its request, else of its order and slice.
+    let mut unjoined_outcomes = BTreeMap::new();
+    for o in outcomes {
+        let named = requests.get(&o.request_id);
+        let piece = named
+            .map(|request| request.piece.clone())
+            .or_else(|| {
+                let slice = Piece::Slice(o.order_id.clone(), o.slice_id.clone());
+                pieces.contains_key(&slice).then_some(slice)
+            })
+            .or_else(|| old_runs(&pieces, &o.order_id));
+        let Some(agg) = piece.and_then(|p| pieces.get_mut(&p)) else {
+            *unjoined_outcomes.entry(unjoined(&o.order_id)).or_default() += 1;
+            continue;
+        };
+        if agg.start.is_none() {
+            *unjoined_outcomes.entry(Unjoined::NeverStarted).or_default() += 1;
+            continue;
+        }
+        agg.reported.insert(o.request_id.clone());
+        if o.landed_commit.is_some() {
+            agg.landed = Some(named.and_then(|request| request.row.clone()));
         }
     }
 
@@ -456,6 +587,7 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         verdicts_by_order_id: usize,
         pieces_by_order_id: usize,
         landed_started: usize,
+        unconfirmed: usize,
         cost: f64,
         cost_known: usize,
         review_cost: f64,
@@ -463,21 +595,32 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
     }
     let mut by_row: BTreeMap<RowKey, RowPieces> = BTreeMap::new();
     for (piece, agg) in pieces {
-        let landed = agg.latest.as_ref().is_some_and(|l| l.2);
-        if landed {
-            let judged = agg.latest.as_ref().and_then(|l| l.3.clone());
-            if let Some(row) = judged.or(agg.row) {
-                by_row.entry(row).or_default().landed += 1;
-            }
-        }
+        // A piece with no build attempt that started is in no row's piece figures.
         let Some((_, start)) = agg.start else {
             continue;
         };
+        let landed = agg.landed.is_some();
+        // Passed, and the factory has said nothing of the attempt that passed.
+        let unconfirmed = !landed
+            && agg.latest.as_ref().is_some_and(|l| {
+                l.land
+                    && match &l.request {
+                        Some(request) => !agg.reported.contains(request),
+                        None => agg.reported.is_empty(),
+                    }
+            });
+        if let Some(named) = agg.landed {
+            let judged = agg.latest.and_then(|l| l.row);
+            if let Some(row) = named.or(judged).or(agg.row) {
+                by_row.entry(row).or_default().landed += 1;
+            }
+        }
         let r = by_row.entry(start).or_default();
         r.started += 1;
         r.rounds += agg.rounds;
         r.verdicts_by_order_id += agg.by_order_id;
         r.pieces_by_order_id += usize::from(matches!(piece, Piece::Order(_)));
+        r.unconfirmed += usize::from(unconfirmed);
         if landed {
             r.landed_started += 1;
             if !agg.cost_incomplete
@@ -517,6 +660,7 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
                 landed_orders: p.landed,
                 pieces_started_here: p.started,
                 landed_when_started_here: p.landed_started,
+                passed_unconfirmed_when_started_here: p.unconfirmed,
                 cost_per_landed_when_started_here: (p.cost_known > 0)
                     .then(|| p.cost / p.cost_known as f64),
                 review_cost_per_landed_when_started_here: p
@@ -536,19 +680,30 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
     Summary {
         rows,
         unjoined_verdicts,
+        unjoined_outcomes,
         runs_without_piece,
+        old_form_runs: runs.old_form,
+        broken_lines: runs.broken,
     }
 }
 
 /// Back-compatible summary without verdict events.
 pub fn summarize(runs_path: &Path, results_path: &Path) -> Result<Vec<SummaryRow>> {
-    Ok(aggregate(load_entries(runs_path, results_path)?, &[]).rows)
+    Ok(aggregate(load_entries(runs_path, results_path)?, &[], &[]).rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use caie::{VerdictEvent, append_verdict};
+
+    /// The factory's report that this order's piece landed.
+    pub(super) fn land(events: &Path, order: &str, request: &str) {
+        let report = format!(
+            r#"{{"version":1,"order_id":"{order}","slice_id":"s","request_id":"{request}","landed_commit":"3333333333333333333333333333333333333333"}}"#
+        );
+        caie::record_outcome(events, &OutcomeEvent::from_report(&report).unwrap(), 99).unwrap();
+    }
 
     #[test]
     fn retry_attempts_do_not_inflate_first_pass_rate() {
@@ -619,6 +774,8 @@ mod tests {
             &VerdictEvent::new("o-2", "LAND", "r2", 30).unwrap(),
         )
         .unwrap();
+        land(&events, "o-1", "r1");
+        land(&events, "o-2", "r2");
 
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         assert_eq!(rows.len(), 1);
@@ -638,12 +795,26 @@ mod tests {
     }
 
     #[test]
-    fn malformed_line_reports_file_and_line_number() {
+    fn a_broken_line_is_named_with_its_number_and_the_rest_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().join("runs.jsonl");
-        std::fs::write(&runs, "{not json}\n").unwrap();
-        let err = summarize(&runs, &dir.path().join("missing.jsonl")).unwrap_err();
-        assert!(format!("{err:#}").contains("runs.jsonl:1"));
+        std::fs::write(
+            &runs,
+            concat!(
+                "{not json}\n",
+                r#"{"bucket":"b","source":"s","model":"m","pass":true,"seconds":1.0}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let none = dir.path().join("missing.jsonl");
+        let summary = summarize_joined(&runs, &none, &none).unwrap();
+        assert_eq!(summary.rows[0].attempts, 1);
+        assert_eq!(summary.broken_lines.len(), 1);
+        assert_eq!(
+            (&summary.broken_lines[0].path, summary.broken_lines[0].line),
+            (&runs, 1)
+        );
     }
 }
 
@@ -741,6 +912,7 @@ mod step2b_tests {
             &VerdictEvent::new("o-mix", "LAND", "r1", 10).unwrap(),
         )
         .unwrap();
+        super::tests::land(&events, "o-mix", "r1");
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(

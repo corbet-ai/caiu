@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::report::{is_start_failed, load_entries, resolve_identity};
+use crate::report::{BrokenLine, is_start_failed, load_entries, resolve_identity};
 
 /// Skip recommendation threshold: three consecutive first-attempt gate failures.
 pub const SKIP_AFTER_CONSECUTIVE_FAILURES: usize = 3;
@@ -40,7 +40,16 @@ impl OfferFeedback {
 /// Derive per-`(kind, tier, offer)` first-attempt feedback from `runs_path` and `results_path`,
 /// sorted by `(kind, tier, offer)`.
 pub fn feedback(runs_path: &Path, results_path: &Path) -> Result<Vec<OfferFeedback>> {
-    let entries = load_entries(runs_path, results_path)?;
+    Ok(feedback_reading(runs_path, results_path)?.0)
+}
+
+/// [`feedback`], also naming the lines that could not be read.
+pub fn feedback_reading(
+    runs_path: &Path,
+    results_path: &Path,
+) -> Result<(Vec<OfferFeedback>, Vec<BrokenLine>)> {
+    let runs = load_entries(runs_path, results_path)?;
+    let (entries, broken) = (runs.entries, runs.broken);
 
     #[derive(Default)]
     struct Acc {
@@ -74,7 +83,7 @@ pub fn feedback(runs_path: &Path, results_path: &Path) -> Result<Vec<OfferFeedba
         }
     }
 
-    Ok(groups
+    let rows = groups
         .into_iter()
         .map(|((kind, tier, offer), acc)| OfferFeedback {
             kind,
@@ -89,7 +98,8 @@ pub fn feedback(runs_path: &Path, results_path: &Path) -> Result<Vec<OfferFeedba
             consecutive_first_attempt_failures: acc.consecutive_first_attempt_failures,
             last_outcome: acc.last_outcome,
         })
-        .collect())
+        .collect();
+    Ok((rows, broken))
 }
 
 #[cfg(test)]
