@@ -29,7 +29,15 @@ Where a name says "order" (`landed_orders`, `review_rounds_per_order`), it count
 **pieces**: a slice of an order, or the whole order for records without a
 `slice_id`.
 
-A verdict counts for the piece of the request it names, else of its `slice_id`.
+## Which verdicts count
+
+Only a verdict **bound to a commit range** counts, by
+[`caie`](https://git.corbet.ch/corbet-ai/caie)'s rule: it carries `base`, `tip`,
+`maker`, `session_id` and `request_id`, and `base` differs from `tip`. Every
+other verdict, old ones among them, is counted in `unbound_verdicts` and in no
+other figure: no review round, no "passed", no disagreement.
+
+A verdict belongs to the piece of the request it names, else of its `slice_id`.
 Else:
 
 | Verdict | Runs of its `order_id` | It counts for |
@@ -48,14 +56,16 @@ An outcome belongs to the piece of its request, else of its `order_id` and
 On standard error `caiu report` says how many verdicts and outcomes count in no
 row, each with its reason (no build run carries the order; the piece has only
 runs that never started; the order has several pieces or only other requests; it
-names no order), and how many pieces carry a disagreement.
+names no order), how many pieces carry a disagreement, how many verdicts are
+bound to no commit range, and how many attempts that did not land are in no row.
 
 No journal fails as a whole for one line. A line that cannot be read, in the run
 files or in `events.jsonl`, is named with its file and number and counted; it is
 in no figure, so a cost it held is missing. `caiu skip` names such run lines
 too. Lines of the old form are counted: a run line with an `order_id` without
 `slice_id` and `request_id`, and an event line from before the three ids. An old
-run and an old verdict are read by order id; an old outcome proves no landing.
+run is read by order id; an old verdict is bound to no commit range; an old
+outcome proves no landing.
 `report::summarize_joined` returns all of this to a library caller;
 `report::summarize_sources` does the same over several event files, for verdicts
 and outcomes kept apart.
@@ -80,6 +90,7 @@ landed.
 |---|---|---|
 | `attempts`, `first_pass_rate`, `total_cost` | the row's own runs | what this offer did itself |
 | `landed_orders` | pieces the factory reported landed, by an attempt of this row | who finished them |
+| `never_landed` | attempts of this row | attempts whose counting outcome says they did not land, one per request |
 | `pieces_started_here` | pieces first built here | |
 | `landed_when_started_here` | of those, the ones reported landed | |
 | `open_pieces_started_here` | of those, the ones not closed | |
@@ -91,6 +102,8 @@ landed.
 | `cost_per_landed_when_started_here_incomplete` | closed ones | `true` when pieces of unknown cost are missing from the figure; do not rank offers without reading it |
 | `review_cost_per_landed_when_started_here` | closed ones | the reviews' part of that figure; `null` without a review run |
 | `disagreements_started_here` | all | pieces with a `FIX` beside a `LAND` or a landing on one request |
+| `review_rounds_per_order` | all | bound verdicts per piece |
+| `unbound_verdicts` | all | verdicts bound to no commit range; in no other figure |
 
 A piece of unknown cost is in neither the sum nor the number of landed pieces:
 no cost is guessed. In text the figure then reads `(incomplete)`.
@@ -128,7 +141,7 @@ kept apart from the verdicts; there is no default. When no runs or results exist
 Text mode renders left-aligned columns:
 
 `kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `open`, `passed-unconfirmed`,
-`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
+`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 

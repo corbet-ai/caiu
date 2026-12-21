@@ -97,6 +97,25 @@ fn warn_left_out(summary: &report::Summary) {
             summary.conflicting_landings
         );
     }
+    let unbound: usize = summary
+        .rows
+        .iter()
+        .map(|r| r.unbound_verdicts)
+        .sum::<usize>()
+        + summary.unbound_verdicts_without_row;
+    if unbound > 0 {
+        eprintln!(
+            "caiu: {unbound} verdict(s) bound to no commit range, {} of them in no row: \
+             they are in no other figure",
+            summary.unbound_verdicts_without_row
+        );
+    }
+    if summary.never_landed_without_row > 0 {
+        eprintln!(
+            "caiu: {} attempt(s) that did not land are in no row",
+            summary.never_landed_without_row
+        );
+    }
     let disagreements: usize = summary
         .rows
         .iter()
@@ -192,7 +211,9 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.open_pieces_cost_unknown_started_here.to_string(),
                 r.disagreements_started_here.to_string(),
                 r.landed_orders.to_string(),
+                r.never_landed.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
+                r.unbound_verdicts.to_string(),
                 r.verdicts_by_order_id.to_string(),
                 r.pieces_by_order_id.to_string(),
                 r.runs_without_step.to_string(),
@@ -223,7 +244,9 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "open-unknown",
                 "disagreements",
                 "landed",
+                "never-landed",
                 "rounds/order",
+                "unbound-verdicts",
                 "verdicts-by-order-id",
                 "pieces-by-order-id",
                 "no-step",

@@ -219,12 +219,16 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
     );
 }
 
-/// A verdict of the order, for the piece `s` and a request of its own.
+/// A bound verdict of the order, for the piece `s` and a request of its own.
 fn judged(order: &str, verdict: &str, by: &str, ts: u64) -> VerdictEvent {
     let mut event = VerdictEvent::new(verdict, by, ts).unwrap();
     event.order_id = Some(order.to_owned());
     event.slice_id = Some("s".to_owned());
     event.request_id = Some(format!("req-{order}"));
+    event.base = Some("1".repeat(40));
+    event.tip = Some("2".repeat(40));
+    event.maker = Some("maker".to_owned());
+    event.session_id = Some(format!("se-{ts}"));
     event
 }
 
@@ -328,9 +332,26 @@ fn run(kind: &str, (order, slice, request): (&str, &str, &str), extra: &str) -> 
     )
 }
 
+/// A verdict line: bound to a commit range when it names a request, else from before the
+/// request ids and bound to nothing.
 fn verdict(order: &str, verdict: &str, ts: u64, request: &str) -> String {
-    let request = field("request_id", request);
-    format!(r#"{{"order_id":"{order}",{request}"verdict":"{verdict}","by":"rev","ts":{ts}}}"#)
+    let bound = if request.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#""request_id":"{request}","base":"{}","tip":"{}","maker":"maker","session_id":"se-{ts}","#,
+            "1".repeat(40),
+            "2".repeat(40)
+        )
+    };
+    format!(r#"{{"order_id":"{order}",{bound}"verdict":"{verdict}","by":"rev","ts":{ts}}}"#)
+}
+
+/// A verdict that names its request but no commit range.
+fn unbound_verdict(order: &str, slice: &str, word: &str, ts: u64, request: &str) -> String {
+    format!(
+        r#"{{"order_id":"{order}","slice_id":"{slice}","request_id":"{request}","verdict":"{word}","by":"rev","ts":{ts}}}"#
+    )
 }
 
 /// A verdict of a job: it names its slice as well.
@@ -600,8 +621,8 @@ fn order_id_is_the_fallback_for_old_records_and_the_report_says_so() {
         &[
             verdict("o-1", "LAND", 10, "req-1"),
             verdict("o-2", "LAND", 20, ""),
-            verdict("o-3", "FIX", 30, ""),
-            verdict("o-3", "LAND", 40, ""),
+            verdict("o-3", "FIX", 30, "req-3"),
+            verdict("o-3", "LAND", 40, "req-3"),
             outcome("o-1", "s", "req-1", true),
             outcome("o-2", "s-2", "req-2", true),
             outcome("o-3", "s", "req-3", true),
@@ -612,7 +633,7 @@ fn order_id_is_the_fallback_for_old_records_and_the_report_says_so() {
         rows,
         [
             row("act", 2, 1, Some(3.0), 1.0, (1, 1)),
-            row("plan", 1, 1, Some(4.0), 1.0, (1, 0)),
+            row("plan", 1, 1, Some(4.0), 0.0, (0, 0)),
             row("rote", 1, 1, Some(8.0), 2.0, (2, 1)),
         ],
         "{stderr}"
@@ -627,9 +648,9 @@ fn a_verdict_that_fits_several_pieces_or_another_request_counts_nowhere() {
             run("rote", ("o-1", "s-2", "req-2"), &passed(2)),
         ],
         &[
-            verdict("o-1", "LAND", 10, ""),
+            verdict("o-1", "LAND", 10, "req-7"),
             verdict("o-1", "LAND", 20, "req-9"),
-            verdict("o-absent", "LAND", 30, ""),
+            verdict("o-absent", "LAND", 30, "req-8"),
         ],
     );
     let (rows, stderr) = journal.report();
@@ -908,8 +929,9 @@ fn old_and_broken_event_lines_are_counted_and_the_report_goes_on() {
         ],
     );
     let (rows, stderr) = journal.report();
-    // The old verdict counts; the old outcome proves no landing.
-    assert_eq!(rows, [row("act", 1, 0, None, 1.0, (1, 1))], "{stderr}");
+    // The old verdict is bound to no commit range; the old outcome proves no landing.
+    assert_eq!(rows, [row("act", 1, 0, None, 0.0, (0, 1))], "{stderr}");
+    assert_eq!(column(&journal.json(), "unbound_verdicts")[0].1, 1);
     for part in [
         "events.jsonl:1: broken line",
         "2 event line(s) from before the three ids",
@@ -1108,4 +1130,77 @@ fn the_command_reads_outcomes_from_their_own_file() {
         .unwrap();
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rows[0]["landed_orders"], 1);
+}
+
+#[test]
+fn an_unbound_verdict_is_counted_apart_and_nowhere_else() {
+    let marked = outcome("o-2", "s-2", "req-2", true).replacen('{', r#"{"disagreement":true,"#, 1);
+    let journal = Journal::new(
+        &[
+            run("passed", ("o-1", "s-1", "req-1"), &passed(1)),
+            run("landed", ("o-2", "s-2", "req-2"), &passed(2)),
+        ],
+        &[
+            unbound_verdict("o-1", "s-1", "LAND", 10, "req-1"),
+            // beside a landing: with a bound FIX this would be a disagreement
+            unbound_verdict("o-2", "s-2", "FIX", 20, "req-2"),
+            marked,
+            unbound_verdict("o-9", "s-9", "FIX", 30, "req-9"),
+        ],
+    );
+    let rows = journal.json();
+    for (name, landed, passed) in [
+        ("unbound_verdicts", 1, 1),
+        ("passed_unconfirmed_when_started_here", 0, 0),
+        ("disagreements_started_here", 0, 0),
+        ("verdicts_by_order_id", 0, 0),
+    ] {
+        assert_eq!(
+            column(&rows, name),
+            [
+                ("landed".to_owned(), landed.into()),
+                ("passed".to_owned(), passed.into()),
+            ],
+            "{name}"
+        );
+    }
+    for row in &rows {
+        assert_eq!(row["review_rounds_per_order"], 0.0, "{row}");
+    }
+    let stderr = String::from_utf8(journal.run().stderr).unwrap();
+    assert!(
+        stderr.contains("3 verdict(s) bound to no commit range, 1 of them in no row"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("not counted"), "{stderr}");
+}
+
+#[test]
+fn an_attempt_that_did_not_land_counts_once_in_its_own_row() {
+    let journal = Journal::new(
+        &[
+            run("first", ("o-1", "s-1", "req-1"), &failed(1)),
+            run("second", ("o-1", "s-1", "req-2"), &passed(2)),
+        ],
+        &[
+            outcome("o-1", "s-1", "req-1", false),
+            // the same attempt again, now closing the slice
+            given_up("o-1", "s-1", "req-1"),
+            outcome("o-1", "s-1", "req-2", true),
+            // an attempt no run line names
+            outcome("o-1", "s-1", "req-3", false),
+        ],
+    );
+    assert_eq!(
+        column(&journal.json(), "never_landed"),
+        [
+            ("first".to_owned(), 1.into()),
+            ("second".to_owned(), 0.into()),
+        ]
+    );
+    let stderr = String::from_utf8(journal.run().stderr).unwrap();
+    assert!(
+        stderr.contains("1 attempt(s) that did not land are in no row"),
+        "{stderr}"
+    );
 }

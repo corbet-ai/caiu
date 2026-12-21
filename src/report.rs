@@ -3,7 +3,9 @@
 //! costs to START a piece with this offer until it lands, and review rounds per piece.
 //!
 //! Only an outcome the factory reported proves a landing: a `LAND` verdict is a reviewer's
-//! word, counted apart as "passed, landing not confirmed" while no outcome says. A piece is
+//! word, counted apart as "passed, landing not confirmed" while no outcome says. A verdict
+//! counts only when it is bound to a commit range ([`VerdictEvent::is_bound`]); the others are
+//! counted in `unbound_verdicts` and nowhere else. A piece is
 //! closed when it landed or the factory said `slice_closed`; only closed pieces enter the
 //! cost per landed piece.
 //!
@@ -89,6 +91,8 @@ pub struct SummaryRow {
     pub cost_per_passed_gate: Option<f64>,
     /// Pieces the factory reported landed whose landing attempt is in this row.
     pub landed_orders: usize,
+    /// Attempts of this row whose counting outcome says they did not land, one per request.
+    pub never_landed: usize,
     /// Pieces whose first build attempt is in this row. The fields down to
     /// `review_rounds_per_order` are over these pieces, whoever finished them.
     pub pieces_started_here: usize,
@@ -121,8 +125,11 @@ pub struct SummaryRow {
     pub review_cost_per_landed_when_started_here: Option<f64>,
     /// Pieces where a `FIX` stands beside a `LAND` or a landing on one request.
     pub disagreements_started_here: usize,
-    /// Verdict events (LAND + FIX) per piece started here.
+    /// Bound verdicts (LAND + FIX) per piece started here.
     pub review_rounds_per_order: f64,
+    /// Verdicts on the pieces started here that are bound to no commit range: in no other
+    /// figure.
+    pub unbound_verdicts: usize,
     /// Verdict events of this row joined by `order_id` because the runs or the verdict
     /// carry no request id (records from before request ids).
     pub verdicts_by_order_id: usize,
@@ -136,7 +143,7 @@ pub struct SummaryRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     pub rows: Vec<SummaryRow>,
-    /// Verdicts that count in no row, by reason.
+    /// Bound verdicts that count in no row, by reason.
     pub unjoined_verdicts: BTreeMap<Unjoined, usize>,
     /// Outcomes that count in no row, by reason.
     pub unjoined_outcomes: BTreeMap<Unjoined, usize>,
@@ -145,9 +152,14 @@ pub struct Summary {
     pub runs_without_piece: usize,
     /// Run lines of the old form: an `order_id` without `slice_id` and `request_id`.
     pub old_form_runs: usize,
-    /// Event lines from before the three ids. An old verdict counts by its order id; an old
-    /// outcome proves no landing.
+    /// Event lines from before the three ids. An old verdict is bound to no commit range and
+    /// counts as unbound; an old outcome proves no landing.
     pub old_form_events: usize,
+    /// Unbound verdicts that belong to no piece of any row.
+    pub unbound_verdicts_without_row: usize,
+    /// Attempts that did not land whose run is in no row, or cannot be told from its
+    /// siblings because the runs carry no request id.
+    pub never_landed_without_row: usize,
     /// Lines of any of the journals that could not be read: they are in no figure.
     pub broken_lines: Vec<BrokenLine>,
     /// Requests with landing reports that name different commits. Each is one landing.
@@ -382,7 +394,26 @@ pub fn summarize_sources(
             }
         }
     }
-    // `load_events` marks one file; a verdict and its outcome may lie in two.
+    // Only a verdict bound to a commit range counts. `load_events` marked each file with all
+    // of its verdicts, and a verdict and its outcome may lie in two files: the marks are made
+    // again from the bound ones.
+    let mut unbound = Vec::new();
+    let mut old_unbound = 0;
+    lines.retain_mut(|event| {
+        let old = matches!(event, Event::OldVerdict(_));
+        match event {
+            Event::Verdict(verdict) | Event::OldVerdict(verdict) if !verdict.is_bound() => {
+                old_unbound += usize::from(old);
+                unbound.push(verdict.clone());
+                false
+            }
+            Event::Outcome(outcome) => {
+                outcome.disagreement = false;
+                true
+            }
+            _ => true,
+        }
+    });
     mark_disagreements(&mut lines);
     let mut commits: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for event in &lines {
@@ -398,6 +429,8 @@ pub fn summarize_sources(
     let conflicting_landings = commits.values().filter(|c| c.len() > 1).count();
     let mut events = Events {
         outcomes: counting_outcomes(&lines).into_values().cloned().collect(),
+        unbound,
+        old_form: old_unbound,
         ..Events::default()
     };
     for event in lines {
@@ -420,7 +453,9 @@ pub fn summarize_sources(
 /// What the event files hold.
 #[derive(Default)]
 struct Events {
+    /// Bound to a commit range.
     verdicts: Vec<VerdictEvent>,
+    unbound: Vec<VerdictEvent>,
     /// The one that counts for each request.
     outcomes: Vec<OutcomeEvent>,
     old_form: usize,
@@ -446,6 +481,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         /// Reviews' share of `cost`; `None` without a review run.
         review_cost: Option<f64>,
         rounds: usize,
+        unbound: usize,
         by_order_id: usize,
         /// The latest verdict.
         latest: Option<Judged>,
@@ -562,22 +598,21 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         let slice = Piece::Slice(order_id.to_owned(), slice_id.to_owned());
         pieces.contains_key(&slice).then_some(slice)
     };
-    let mut unjoined_verdicts = BTreeMap::new();
-    for (idx, v) in events.verdicts.iter().enumerate() {
+    // The piece a verdict belongs to, the row of the attempt it names, and whether only the
+    // order id led there.
+    let place = |pieces: &BTreeMap<Piece, PieceAgg>,
+                 v: &VerdictEvent|
+     -> Result<(Piece, Option<RowKey>, bool), Unjoined> {
         let named = v.request_id.as_ref().and_then(|id| requests.get(id));
         let order_id = v.order_id.as_deref();
-        // The piece, the judged row, and whether only the order id led there.
         let (piece, row, by_order_id) = match (named, order_id) {
             (Some(request), _) => (Some(request.piece.clone()), request.row.clone(), false),
-            (None, None) => {
-                *unjoined_verdicts.entry(Unjoined::NoOrder).or_default() += 1;
-                continue;
-            }
+            (None, None) => return Err(Unjoined::NoOrder),
             (None, Some(order_id)) => {
                 let slice = v
                     .slice_id
                     .as_deref()
-                    .and_then(|slice_id| slice_of(&pieces, order_id, slice_id));
+                    .and_then(|slice_id| slice_of(pieces, order_id, slice_id));
                 match (slice, &v.slice_id, &v.request_id) {
                     (Some(slice), _, _) => (Some(slice), None, false),
                     (None, None, None) => {
@@ -585,19 +620,34 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                         let only = siblings.first().filter(|_| siblings.len() == 1);
                         (only.cloned(), None, true)
                     }
-                    (None, _, _) => (old_runs(&pieces, order_id), None, true),
+                    (None, _, _) => (old_runs(pieces, order_id), None, true),
                 }
             }
         };
-        let Some(agg) = piece.and_then(|p| pieces.get_mut(&p)) else {
-            let reason = unjoined(order_id.unwrap_or_default());
-            *unjoined_verdicts.entry(reason).or_default() += 1;
-            continue;
-        };
-        if agg.start.is_none() {
-            *unjoined_verdicts.entry(Unjoined::NeverStarted).or_default() += 1;
-            continue;
+        match piece.and_then(|p| Some((pieces.get(&p)?.start.is_some(), p))) {
+            Some((true, piece)) => Ok((piece, row, by_order_id)),
+            Some((false, _)) => Err(Unjoined::NeverStarted),
+            None => Err(unjoined(order_id.unwrap_or_default())),
         }
+    };
+
+    let mut unbound_verdicts_without_row = 0;
+    for v in &events.unbound {
+        match place(&pieces, v) {
+            Ok((piece, ..)) => pieces.entry(piece).or_default().unbound += 1,
+            Err(_) => unbound_verdicts_without_row += 1,
+        }
+    }
+    let mut unjoined_verdicts = BTreeMap::new();
+    for (idx, v) in events.verdicts.iter().enumerate() {
+        let (piece, row, by_order_id) = match place(&pieces, v) {
+            Ok(placed) => placed,
+            Err(reason) => {
+                *unjoined_verdicts.entry(reason).or_default() += 1;
+                continue;
+            }
+        };
+        let agg = pieces.entry(piece).or_default();
         agg.rounds += 1;
         agg.by_order_id += usize::from(by_order_id);
         let at = (v.ts, idx);
@@ -613,6 +663,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
 
     // An outcome belongs to the piece of its request, else of its order and slice.
     let mut unjoined_outcomes = BTreeMap::new();
+    let mut never_landed: BTreeMap<RowKey, usize> = BTreeMap::new();
+    let mut never_landed_without_row = 0;
     for o in &events.outcomes {
         let named = requests.get(&o.request_id);
         let piece = named
@@ -628,6 +680,12 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
             continue;
         }
         agg.reported.insert(o.request_id.clone(), o.closes_slice());
+        if o.landed_commit.is_none() {
+            match named.and_then(|request| request.row.clone()) {
+                Some(row) => *never_landed.entry(row).or_default() += 1,
+                None => never_landed_without_row += 1,
+            }
+        }
         agg.disagreement |= o.disagreement;
         if o.landed_commit.is_some() {
             let at = (o.ts.unwrap_or(0), o.request_id.clone());
@@ -697,6 +755,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         landed: usize,
         started: usize,
         rounds: usize,
+        unbound: usize,
         verdicts_by_order_id: usize,
         pieces_by_order_id: usize,
         landed_started: usize,
@@ -740,6 +799,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         let r = by_row.entry(start).or_default();
         r.started += 1;
         r.rounds += agg.rounds;
+        r.unbound += agg.unbound;
         r.verdicts_by_order_id += agg.by_order_id;
         r.pieces_by_order_id += usize::from(matches!(piece, Piece::Order(_)));
         r.landed_started += usize::from(landed);
@@ -769,6 +829,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         .into_iter()
         .map(|(row, acc)| {
             let p = by_row.get(&row).copied().unwrap_or_default();
+            let never_landed = never_landed.get(&row).copied().unwrap_or_default();
             let (kind, tier, offer) = row;
             // An offer whose costs are mostly unknown must not look cheap: no figure then.
             let figured = p.landed_cost_known > 0 && p.closed_cost_known >= p.closed_cost_unknown;
@@ -791,6 +852,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 cost_per_passed_gate: (acc.passed_cost_known > 0)
                     .then(|| acc.passed_cost_sum / acc.passed_cost_known as f64),
                 landed_orders: p.landed,
+                never_landed,
                 pieces_started_here: p.started,
                 landed_when_started_here: p.landed_started,
                 open_pieces_started_here: p.open,
@@ -812,6 +874,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 } else {
                     0.0
                 },
+                unbound_verdicts: p.unbound,
                 verdicts_by_order_id: p.verdicts_by_order_id,
                 pieces_by_order_id: p.pieces_by_order_id,
                 runs_without_step: acc.runs_without_step,
@@ -825,6 +888,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         runs_without_piece,
         old_form_runs: runs.old_form,
         old_form_events: events.old_form,
+        unbound_verdicts_without_row,
+        never_landed_without_row,
         broken_lines: runs.broken,
         conflicting_landings: 0,
     }
@@ -846,6 +911,10 @@ mod tests {
         event.order_id = Some(order.to_owned());
         event.slice_id = Some("s".to_owned());
         event.request_id = Some(by.to_owned());
+        event.base = Some("1".repeat(40));
+        event.tip = Some("2".repeat(40));
+        event.maker = Some("maker".to_owned());
+        event.session_id = Some(format!("se-{ts}"));
         event
     }
 
