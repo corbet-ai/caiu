@@ -127,6 +127,16 @@ review run. A record without `step` counts as a build attempt, and
 other run of a piece nothing was built for is in no piece; `caiu report` says how
 many on standard error.
 
+## Runs nobody judged
+
+A job's run has no gate here: the factory checks the work and reports the
+outcome. So a finished run of a named step that carries neither a gate nor an
+error, and did not pass, is **not judged**. It counts in `attempts`, the median
+and the costs, not in the first-pass rate, and `caiu skip` neither counts it as
+a failure nor lets it end a streak. `runs_not_judged` says how many of a row's
+runs these are. Records without a step, and runs that never finished, count as
+before.
+
 ## CLI (`caiu report` and `caiu skip`)
 
 ```sh
@@ -145,7 +155,7 @@ twice, however its path is spelt, is read once. When no runs or results exist, `
 Text mode renders left-aligned columns:
 
 `kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `costed-landed`, `open`, `passed-unconfirmed`,
-`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
+`closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`, `not-judged`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 

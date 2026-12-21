@@ -1262,3 +1262,50 @@ fn the_landed_pieces_a_cost_rests_on_are_counted() {
     assert_eq!(rows[0]["costed_landed_when_started_here"], 2);
     assert_eq!(rows[0]["cost_per_landed_when_started_here"], 3.0);
 }
+
+#[test]
+fn a_finished_job_nobody_judged_is_no_failed_first_attempt() {
+    let job = |request: &str, extra: &str| {
+        run(
+            "act",
+            ("o-1", request, request),
+            &format!(r#""step":"build","pass":false,"cost":1{extra}"#),
+        )
+    };
+    let skip = |runs: &[String]| {
+        let journal = Journal::new(runs, &[]);
+        let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+            .args(["skip", "--json", "--all"])
+            .current_dir(journal.0.path())
+            .output()
+            .unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        (rows[0].clone(), journal.json().remove(0))
+    };
+
+    let (offer, row) = skip(&[job("r-1", ""), job("r-2", ""), job("r-3", "")]);
+    assert_eq!(
+        (&offer["first_attempts"], &offer["skip"]),
+        (&0.into(), &false.into())
+    );
+    assert_eq!(row["runs_not_judged"], 3);
+    assert_eq!(row["attempts"], 3);
+    assert_eq!(row["total_cost"], 3.0);
+    assert_eq!(row["first_attempts"], 0);
+    assert!(row["first_pass_rate"].is_null(), "{row}");
+
+    // a gate, an error and a run that never finished are judgements; a job between them
+    // does not end the streak
+    let (offer, row) = skip(&[
+        job("r-1", r#","gate":"fail""#),
+        job("r-2", r#","error":{"kind":"timed_out"}"#),
+        job("r-3", ""),
+        job("r-4", r#","inflight":true"#),
+    ]);
+    assert_eq!(
+        (&offer["first_attempts"], &offer["skip"]),
+        (&3.into(), &true.into())
+    );
+    assert_eq!(row["first_attempts"], 3);
+    assert_eq!(row["runs_not_judged"], 1);
+}

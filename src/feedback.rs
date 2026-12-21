@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::report::{BrokenLine, is_start_failed, load_entries, resolve_identity};
+use crate::report::{BrokenLine, is_judged, is_start_failed, load_entries, resolve_identity};
 
 /// Skip recommendation threshold: three consecutive first-attempt gate failures.
 pub const SKIP_AFTER_CONSECUTIVE_FAILURES: usize = 3;
@@ -71,7 +71,8 @@ pub fn feedback_reading(
         slot.account = account;
         slot.model = e.model.clone();
 
-        if e.attempt.unwrap_or(1) == 1 {
+        // A run nobody judged neither fails an offer nor clears its streak.
+        if e.attempt.unwrap_or(1) == 1 && is_judged(&e) {
             slot.first_attempts += 1;
             slot.last_outcome = Some(e.pass);
             if e.pass {

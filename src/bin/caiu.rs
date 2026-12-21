@@ -201,6 +201,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
         .map(|r| {
             let fp = match r.first_pass_rate {
                 Some(pct) => format!("{pct:.0}% ({}/{})", r.first_passes, r.first_attempts),
+                None if r.runs_not_judged > 0 => "N/A (not judged)".into(),
                 None => "N/A (retry only)".into(),
             };
             let fmt_cost = |v: Option<f64>| match v {
@@ -242,6 +243,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.verdicts_by_order_id.to_string(),
                 r.pieces_by_order_id.to_string(),
                 r.runs_without_step.to_string(),
+                r.runs_not_judged.to_string(),
             ]
         })
         .collect();
@@ -276,6 +278,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "verdicts-by-order-id",
                 "pieces-by-order-id",
                 "no-step",
+                "not-judged",
             ],
             &table_rows
         )

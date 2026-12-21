@@ -59,6 +59,8 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub(crate) attempt: Option<u8>,
     pub(crate) pass: bool,
+    #[serde(default)]
+    pub(crate) gate: Option<serde_json::Value>,
     pub(crate) seconds: f64,
     #[serde(default)]
     pub(crate) winner: bool,
@@ -81,8 +83,12 @@ pub struct SummaryRow {
     pub total_passed: usize,
     pub first_attempts: usize,
     pub first_passes: usize,
-    /// `None` when an offer only appeared on retry attempts (attempt >= 2).
+    /// `None` when an offer only appeared on retry attempts (attempt >= 2) or in runs
+    /// nobody judged.
     pub first_pass_rate: Option<f64>,
+    /// Finished runs of a step without a gate, an error or a pass: in `attempts`, the
+    /// median and the costs, in neither side of the first-pass rate.
+    pub runs_not_judged: usize,
     pub median_seconds: f64,
     /// Sum of reported costs (`null` costs contribute nothing and are counted separately).
     pub total_cost: Option<f64>,
@@ -293,6 +299,14 @@ pub(crate) fn is_start_failed(e: &Entry) -> bool {
         .and_then(|v| v.get("kind"))
         .and_then(|v| v.as_str())
         == Some("start_failed")
+}
+
+/// Whether a run says how it went. A finished run of a named step that carries neither a
+/// gate nor an error, and did not pass, was judged by nobody here: the factory checks a job
+/// itself. Such a run is no first attempt that failed. Records without a step, and the lines
+/// of runs that never finished, keep counting.
+pub(crate) fn is_judged(e: &Entry) -> bool {
+    e.pass || e.inflight || e.step.is_none() || e.gate.is_some() || e.error.is_some()
 }
 
 pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
@@ -713,6 +727,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         total_passed: usize,
         first_attempts: usize,
         first_passes: usize,
+        not_judged: usize,
         secs: Vec<f64>,
         cost_sum: f64,
         cost_known: usize,
@@ -749,7 +764,9 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
             slot.cost_known += 1;
         }
         let attempt = e.attempt.unwrap_or(1);
-        if attempt == 1 {
+        if !is_judged(&e) {
+            slot.not_judged += 1;
+        } else if attempt == 1 {
             slot.first_attempts += 1;
             if e.pass {
                 slot.first_passes += 1;
@@ -858,6 +875,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 first_passes: acc.first_passes,
                 first_pass_rate: (acc.first_attempts > 0)
                     .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
+                runs_not_judged: acc.not_judged,
                 median_seconds: median(acc.secs),
                 total_cost: (acc.cost_known > 0).then_some(acc.cost_sum),
                 cost_known_attempts: acc.cost_known,
