@@ -16,6 +16,8 @@ struct ReportArgs {
     events: PathBuf,
     /// Outcomes kept apart from the verdicts.
     outcomes: Option<PathBuf>,
+    /// The paths the caller gave.
+    named: Vec<PathBuf>,
     json: bool,
 }
 
@@ -41,6 +43,7 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
         results: PathBuf::from("results.jsonl"),
         events: PathBuf::from("events.jsonl"),
         outcomes: None,
+        named: Vec::new(),
         json: false,
     };
 
@@ -50,10 +53,16 @@ fn parse_report_args(mut args: impl Iterator<Item = String>) -> Result<ReportArg
             None => (arg.as_str(), None),
         };
         match flag {
-            "--runs" => parsed.runs = parse_flag_value(flag, inline, &mut args)?,
-            "--results" => parsed.results = parse_flag_value(flag, inline, &mut args)?,
-            "--events" => parsed.events = parse_flag_value(flag, inline, &mut args)?,
-            "--outcomes" => parsed.outcomes = Some(parse_flag_value(flag, inline, &mut args)?),
+            "--runs" | "--results" | "--events" | "--outcomes" => {
+                let path = parse_flag_value(flag, inline, &mut args)?;
+                parsed.named.push(path.clone());
+                match flag {
+                    "--runs" => parsed.runs = path,
+                    "--results" => parsed.results = path,
+                    "--events" => parsed.events = path,
+                    _ => parsed.outcomes = Some(path),
+                }
+            }
             "--json" if inline.is_none() => parsed.json = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -73,6 +82,19 @@ fn warn_broken(broken: &[report::BrokenLine]) {
     }
     if !broken.is_empty() {
         eprintln!("caiu: {} broken line(s)", broken.len());
+    }
+}
+
+/// A file the caller names and that is not there is read as empty, which must not go unsaid:
+/// without its outcomes every landing reads as unconfirmed. The default files may be absent.
+fn warn_missing(named: &[PathBuf]) {
+    for path in named {
+        if !path.exists() {
+            eprintln!(
+                "caiu: {}: no such file, so nothing is read from it",
+                path.display()
+            );
+        }
     }
 }
 
@@ -135,6 +157,7 @@ fn warn_left_out(summary: &report::Summary) {
 }
 
 fn run_report(args: ReportArgs) -> ExitCode {
+    warn_missing(&args.named);
     let mut events = vec![args.events.as_path()];
     events.extend(args.outcomes.as_deref());
     let summary = match report::summarize_sources(&args.runs, &args.results, &events) {
@@ -203,6 +226,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fmt_cost(r.review_cost_per_landed_when_started_here),
                 r.pieces_started_here.to_string(),
                 r.landed_when_started_here.to_string(),
+                r.costed_landed_when_started_here.to_string(),
                 r.open_pieces_started_here.to_string(),
                 r.passed_unconfirmed_when_started_here.to_string(),
                 fmt_cost(r.cost_of_closed_pieces_started_here),
@@ -236,6 +260,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "review/landed",
                 "started-here",
                 "landed-started-here",
+                "costed-landed",
                 "open",
                 "passed-unconfirmed",
                 "closed-cost",
@@ -260,6 +285,8 @@ fn run_report(args: ReportArgs) -> ExitCode {
 struct SkipArgs {
     runs: PathBuf,
     results: PathBuf,
+    /// The paths the caller gave.
+    named: Vec<PathBuf>,
     json: bool,
     all: bool,
 }
@@ -268,6 +295,7 @@ fn parse_skip_args(mut args: impl Iterator<Item = String>) -> Result<SkipArgs, S
     let mut parsed = SkipArgs {
         runs: PathBuf::from("runs.jsonl"),
         results: PathBuf::from("results.jsonl"),
+        named: Vec::new(),
         json: false,
         all: false,
     };
@@ -278,8 +306,15 @@ fn parse_skip_args(mut args: impl Iterator<Item = String>) -> Result<SkipArgs, S
             None => (arg.as_str(), None),
         };
         match flag {
-            "--runs" => parsed.runs = parse_flag_value(flag, inline, &mut args)?,
-            "--results" => parsed.results = parse_flag_value(flag, inline, &mut args)?,
+            "--runs" | "--results" => {
+                let path = parse_flag_value(flag, inline, &mut args)?;
+                parsed.named.push(path.clone());
+                if flag == "--runs" {
+                    parsed.runs = path;
+                } else {
+                    parsed.results = path;
+                }
+            }
             "--json" if inline.is_none() => parsed.json = true,
             "--all" if inline.is_none() => parsed.all = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -297,6 +332,7 @@ struct SkipJsonRow<'a> {
 }
 
 fn run_skip(args: SkipArgs) -> ExitCode {
+    warn_missing(&args.named);
     let rows = match feedback::feedback_reading(&args.runs, &args.results) {
         Ok((rows, broken)) => {
             warn_broken(&broken);

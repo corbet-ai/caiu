@@ -93,6 +93,7 @@ landed.
 | `never_landed` | attempts of this row | attempts whose counting outcome says they did not land, one per request |
 | `pieces_started_here` | pieces first built here | |
 | `landed_when_started_here` | of those, the ones reported landed | |
+| `costed_landed_when_started_here` | of the landed ones, those of known cost | how many pieces the cost per landed rests on |
 | `open_pieces_started_here` | of those, the ones not closed | |
 | `passed_unconfirmed_when_started_here` | open ones whose latest verdict is `LAND` with no outcome for that attempt | passed, landing not confirmed |
 | `cost_of_closed_pieces_started_here` | closed ones | the amount; shown also when nothing landed |
@@ -135,12 +136,14 @@ caiu skip [--runs PATH] [--results PATH] [--json] [--all]
 
 Default paths are `runs.jsonl`, `results.jsonl`, and `events.jsonl` in the
 current working directory. `--outcomes` names a second event file, for outcomes
-kept apart from the verdicts; there is no default. When no runs or results exist, `caiu report` prints
+kept apart from the verdicts; there is no default. A file named by a flag and
+not there is read as empty, with a warning on standard error; a file named
+twice, however its path is spelt, is read once. When no runs or results exist, `caiu report` prints
 `no runs recorded` and exits `0` (or `[]` with `--json`).
 
 Text mode renders left-aligned columns:
 
-`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `open`, `passed-unconfirmed`,
+`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `costed-landed`, `open`, `passed-unconfirmed`,
 `closed-cost`, `open-cost`, `closed-unknown`, `open-unknown`, `disagreements`, `landed`, `never-landed`, `rounds/order`, `unbound-verdicts`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
 
 `cost/landed` and `review/landed` are the two `..._when_started_here` costs.

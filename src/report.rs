@@ -98,6 +98,9 @@ pub struct SummaryRow {
     pub pieces_started_here: usize,
     /// Of those, the ones the factory reported landed.
     pub landed_when_started_here: usize,
+    /// Of the landed ones, those whose cost is fully reported: what
+    /// `cost_per_landed_when_started_here` is divided by, and rests on.
+    pub costed_landed_when_started_here: usize,
     /// Pieces started here that are not closed: not landed, and not given up by the factory.
     pub open_pieces_started_here: usize,
     /// Of the open ones, those whose latest verdict is `LAND` with no outcome for that
@@ -319,12 +322,19 @@ fn entry_offer_key(e: &Entry) -> String {
     resolve_identity(e).2
 }
 
+/// The file a path leads to, however it is spelt, so that none is read twice.
+fn identity(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 /// Load `runs_path` and `results_path`, collapsing in-flight intent lines with their
 /// matching completed `(order_id, attempt, offer)` line (excluding `start_failed`).
 pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs> {
     let mut runs = Runs::default();
     read_jsonl(runs_path, &mut runs)?;
-    read_jsonl(results_path, &mut runs)?;
+    if identity(results_path) != identity(runs_path) {
+        read_jsonl(results_path, &mut runs)?;
+    }
     let raw_entries = std::mem::take(&mut runs.entries);
 
     // Collapse in-flight intent lines with the completed line of the SAME (ids, attempt,
@@ -370,7 +380,7 @@ pub fn summarize_joined(
 }
 
 /// [`summarize_joined`] over several event files, for verdicts and outcomes kept apart. They
-/// are read as one journal in the order given (a path named twice is read once): for one
+/// are read as one journal in the order given (a file named twice is read once): for one
 /// request the outcome of a later file counts over that of an earlier one.
 pub fn summarize_sources(
     runs_path: &Path,
@@ -379,8 +389,9 @@ pub fn summarize_sources(
 ) -> Result<Summary> {
     let mut runs = load_entries(runs_path, results_path)?;
     let mut lines = Vec::new();
-    for (at, path) in event_paths.iter().enumerate() {
-        if event_paths[..at].contains(path) {
+    let mut read = BTreeSet::new();
+    for path in event_paths {
+        if !read.insert(identity(path)) {
             continue;
         }
         for event in load_events(path)? {
@@ -855,6 +866,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 never_landed,
                 pieces_started_here: p.started,
                 landed_when_started_here: p.landed_started,
+                costed_landed_when_started_here: p.landed_cost_known,
                 open_pieces_started_here: p.open,
                 passed_unconfirmed_when_started_here: p.unconfirmed,
                 cost_of_closed_pieces_started_here: p.closed_cost,

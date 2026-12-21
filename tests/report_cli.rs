@@ -1204,3 +1204,61 @@ fn an_attempt_that_did_not_land_counts_once_in_its_own_row() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_named_file_that_is_not_there_is_said_and_one_named_twice_is_read_once() {
+    let journal = Journal::new(
+        &[run("act", ("o-1", "s-1", "req-1"), &passed(1))],
+        &[job_verdict("o-1", "s-1", "LAND", 10, "req-1")],
+    );
+    let report = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+            .args(["report", "--json"])
+            .args(args)
+            .current_dir(journal.0.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        (rows, String::from_utf8(out.stderr).unwrap())
+    };
+
+    let (_, stderr) = report(&["--outcomes", "typo.jsonl"]);
+    assert!(stderr.contains("typo.jsonl: no such file"), "{stderr}");
+    // the default files may be absent without a word
+    let (_, stderr) = report(&[]);
+    assert!(!stderr.contains("no such file"), "{stderr}");
+
+    for same in [
+        ["--outcomes", "./events.jsonl"],
+        ["--results", "./runs.jsonl"],
+    ] {
+        let (rows, _) = report(&same);
+        assert_eq!(rows[0]["attempts"], 1, "{same:?}");
+        assert_eq!(rows[0]["review_rounds_per_order"], 1.0, "{same:?}");
+    }
+}
+
+#[test]
+fn the_landed_pieces_a_cost_rests_on_are_counted() {
+    let journal = Journal::new(
+        &[
+            run("act", ("o-1", "s-1", "req-1"), &passed(2)),
+            run("act", ("o-2", "s-2", "req-2"), &passed(4)),
+            run(
+                "act",
+                ("o-3", "s-3", "req-3"),
+                r#""pass":true,"winner":true"#,
+            ),
+        ],
+        &[
+            outcome("o-1", "s-1", "req-1", true),
+            outcome("o-2", "s-2", "req-2", true),
+            outcome("o-3", "s-3", "req-3", true),
+        ],
+    );
+    let rows = journal.json();
+    assert_eq!(rows[0]["landed_when_started_here"], 3);
+    assert_eq!(rows[0]["costed_landed_when_started_here"], 2);
+    assert_eq!(rows[0]["cost_per_landed_when_started_here"], 3.0);
+}
