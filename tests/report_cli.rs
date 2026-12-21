@@ -135,8 +135,12 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         "cost_known_attempts",
         "cost_per_passed_gate",
         "landed_orders",
-        "cost_per_landed_order",
+        "pieces_started_here",
+        "landed_when_started_here",
+        "cost_per_landed_when_started_here",
+        "review_cost_per_landed_when_started_here",
         "review_rounds_per_order",
+        "runs_without_step",
     ];
     for item in arr {
         let obj = item.as_object().expect("row must be an object");
@@ -159,7 +163,7 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
     assert!(retry_row["first_pass_rate"].is_null());
     assert!(retry_row["total_cost"].is_null());
     assert!(retry_row["cost_per_passed_gate"].is_null());
-    assert!(retry_row["cost_per_landed_order"].is_null());
+    assert!(retry_row["cost_per_landed_when_started_here"].is_null());
 }
 
 #[test]
@@ -219,7 +223,7 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
                 r.kind.as_str(),
                 r.tier.as_str(),
                 r.landed_orders,
-                r.cost_per_landed_order,
+                r.cost_per_landed_when_started_here,
                 r.review_rounds_per_order,
             )
         })
@@ -234,7 +238,7 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
     );
 }
 
-/// One report row: `(kind, attempts, landed, cost per landed, rounds per piece,
+/// One report row: `(kind, attempts, landed when started here, its cost, rounds per piece,
 /// verdicts by order id, pieces by order id)`.
 type Row = (String, u64, u64, Option<f64>, f64, u64, u64);
 
@@ -250,16 +254,29 @@ impl Journal {
         Self(dir)
     }
 
-    /// The report's rows and standard error.
-    fn report(&self) -> (Vec<Row>, String) {
+    /// The rows as the binary prints them.
+    fn json(&self) -> Vec<serde_json::Value> {
+        serde_json::from_slice(&self.run().stdout).unwrap()
+    }
+
+    fn run(&self) -> std::process::Output {
         let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
             .args(["report", "--json"])
             .current_dir(self.0.path())
             .output()
             .expect("caiu report runs");
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        assert!(out.status.success(), "{stderr}");
-        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    /// The report's rows and standard error.
+    fn report(&self) -> (Vec<Row>, String) {
+        let stderr = String::from_utf8(self.run().stderr).unwrap();
+        let rows = self.json();
         let count = |r: &serde_json::Value, name: &str| r[name].as_u64().unwrap();
         let rows = rows
             .iter()
@@ -267,8 +284,8 @@ impl Journal {
                 (
                     r["kind"].as_str().unwrap().to_owned(),
                     count(r, "attempts"),
-                    count(r, "landed_orders"),
-                    r["cost_per_landed_order"].as_f64(),
+                    count(r, "landed_when_started_here"),
+                    r["cost_per_landed_when_started_here"].as_f64(),
                     r["review_rounds_per_order"].as_f64().unwrap(),
                     count(r, "verdicts_by_order_id"),
                     count(r, "pieces_by_order_id"),
@@ -357,12 +374,12 @@ fn cost_per_landed_piece_holds_every_attempt_at_it() {
 }
 
 #[test]
-fn the_piece_goes_to_the_row_that_landed_it_with_the_cost_of_all_rows() {
+fn the_cost_of_a_piece_goes_to_the_offer_it_was_started_with() {
     let journal = Journal::new(
         &[
+            // cheap starts, is refused, dear repairs it; a later attempt nobody judged
             run("cheap", ("o-1", "s-1", "req-1"), &passed(1)),
             run("dear", ("o-1", "s-1", "req-2"), &passed(8)),
-            // a later attempt that nobody judged takes nothing over
             run("late", ("o-1", "s-1", "req-3"), &passed(16)),
         ],
         &[
@@ -374,10 +391,145 @@ fn the_piece_goes_to_the_row_that_landed_it_with_the_cost_of_all_rows() {
     assert_eq!(
         rows,
         [
-            row("cheap", 1, 0, None, 0.0, (0, 0)),
-            row("dear", 1, 1, Some(25.0), 2.0, (0, 0)),
+            row("cheap", 1, 1, Some(25.0), 2.0, (0, 0)),
+            row("dear", 1, 0, None, 0.0, (0, 0)),
             row("late", 1, 0, None, 0.0, (0, 0)),
         ],
+        "{stderr}"
+    );
+    // Who landed it stays visible, and so does what each row's own runs cost.
+    let own: Vec<(u64, f64)> = journal
+        .json()
+        .iter()
+        .map(|r| {
+            (
+                r["landed_orders"].as_u64().unwrap(),
+                r["total_cost"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(own, [(0, 1.0), (1, 8.0), (0, 16.0)]);
+}
+
+#[test]
+fn the_first_build_attempt_is_the_earliest_one_that_started() {
+    let journal = Journal::new(
+        &[
+            run(
+                "missing",
+                ("o-1", "s-1", "req-0"),
+                r#""ts":1,"pass":false,"error":{"kind":"start_failed"}"#,
+            ),
+            run(
+                "check",
+                ("o-1", "s-1", "req-9"),
+                &format!(r#""ts":2,"step":"check",{}"#, passed(1)),
+            ),
+            // written after the second one: it took longer
+            run(
+                "second",
+                ("o-1", "s-1", "req-2"),
+                &format!(r#""ts":4,{}"#, passed(2)),
+            ),
+            run(
+                "first",
+                ("o-1", "s-1", "req-1"),
+                &format!(r#""ts":3,{}"#, failed(4)),
+            ),
+        ],
+        &[verdict("o-1", "LAND", 10, "req-2")],
+    );
+    let started: Vec<(String, u64, Option<f64>)> = journal
+        .json()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_owned(),
+                r["pieces_started_here"].as_u64().unwrap(),
+                r["cost_per_landed_when_started_here"].as_f64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("check".to_owned(), 0, None),
+            ("first".to_owned(), 1, Some(7.0)),
+            ("second".to_owned(), 0, None),
+        ]
+    );
+}
+
+/// `"step":"review","reviews":"…",` before the outcome of a review run.
+fn review(of: &str, outcome: &str) -> String {
+    format!(r#""step":"review","reviews":"{of}",{outcome}"#)
+}
+
+#[test]
+fn a_review_run_is_part_of_the_cost_and_also_shown_on_its_own() {
+    let built = |outcome: &str| format!(r#""step":"build",{outcome}"#);
+    let journal = Journal::new(
+        &[
+            run("act", ("o-1", "s-1", "req-1"), &built(&passed(1))),
+            run(
+                "review",
+                ("o-1", "s-1", "rev-1"),
+                &review("req-1", &passed(10)),
+            ),
+            run("act", ("o-1", "s-1", "req-2"), &built(&passed(2))),
+            // no ids of the piece: the reviewed attempt says which it is
+            run("review", ("", "", "rev-2"), &review("req-2", &passed(20))),
+        ],
+        &[
+            verdict("o-1", "FIX", 10, "req-1"),
+            verdict("o-1", "LAND", 20, "req-2"),
+        ],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(
+        rows,
+        [
+            row("act", 2, 1, Some(33.0), 2.0, (0, 0)),
+            row("review", 2, 0, None, 0.0, (0, 0)),
+        ],
+        "{stderr}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    let json = journal.json();
+    assert_eq!(json[0]["review_cost_per_landed_when_started_here"], 30.0);
+    assert_eq!(json[0]["runs_without_step"], 0);
+}
+
+#[test]
+fn records_without_a_step_count_as_build_attempts_and_the_report_says_how_many() {
+    let journal = Journal::new(
+        &[
+            run("act", ("o-1", "s-1", "req-1"), &failed(1)),
+            run("act", ("o-1", "s-1", "req-2"), &passed(2)),
+        ],
+        &[verdict("o-1", "LAND", 10, "req-2")],
+    );
+    let json = journal.json();
+    assert_eq!(json[0]["runs_without_step"], 2);
+    assert_eq!(json[0]["cost_per_landed_when_started_here"], 3.0);
+    // No review run journaled: no review cost is made up.
+    assert!(json[0]["review_cost_per_landed_when_started_here"].is_null());
+}
+
+#[test]
+fn a_review_of_nothing_that_was_built_is_reported_as_belonging_to_no_piece() {
+    let journal = Journal::new(
+        &[run(
+            "review",
+            ("o-1", "s-1", "rev-1"),
+            &review("req-9", &passed(1)),
+        )],
+        &[],
+    );
+    let (rows, stderr) = journal.report();
+    assert_eq!(rows, [row("review", 1, 0, None, 0.0, (0, 0))], "{stderr}");
+    assert!(
+        stderr.contains("1 review, check or other run(s)"),
         "{stderr}"
     );
 }

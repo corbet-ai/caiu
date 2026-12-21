@@ -1,10 +1,10 @@
 //! `caiu report`: per kind, tier and offer — attempts, true first-pass rate (attempt 1 only),
-//! median seconds, cost per passed gate, and (joined with verdict events) cost per LANDED
-//! order and review rounds per order.
+//! median seconds, cost per passed gate, and (joined with verdict events) what it costs to
+//! START a piece with this offer until it lands, and review rounds per piece.
 //!
 //! An "order" in the report's columns is one piece that lands: a slice (`slice_id`), with
-//! every attempt at it, or for records without a slice id the `order_id`. A verdict is
-//! joined to a run by `request_id`, else by `order_id`.
+//! every run at it, or for records without a slice id the `order_id`. A verdict is joined
+//! to a run by `request_id`, else by `order_id`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,8 +13,16 @@ use anyhow::{Context, Result};
 use caie::{VerdictEvent, load_verdicts};
 use serde::{Deserialize, Serialize};
 
+use crate::Step;
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
+    #[serde(default)]
+    pub(crate) ts: u64,
+    #[serde(default)]
+    pub(crate) step: Option<Step>,
+    #[serde(default)]
+    pub(crate) reviews: Option<String>,
     #[serde(default)]
     pub(crate) kind: Option<String>,
     #[serde(default)]
@@ -70,17 +78,28 @@ pub struct SummaryRow {
     pub cost_known_attempts: usize,
     /// Mean reported cost per gate-passing attempt; `None` when no pass reported a cost.
     pub cost_per_passed_gate: Option<f64>,
-    /// Orders whose winning attempt is in this row and that a reviewer marked `LAND`.
+    /// Pieces a reviewer marked `LAND` whose landing attempt is in this row.
     pub landed_orders: usize,
-    /// Mean total reported order cost over landed orders; `None` when no landed order has cost.
-    pub cost_per_landed_order: Option<f64>,
-    /// Verdict events (LAND + FIX) per order, averaged over this row's orders.
+    /// Pieces whose first build attempt is in this row. The fields down to
+    /// `review_rounds_per_order` are over these pieces, whoever finished them.
+    pub pieces_started_here: usize,
+    /// Of those, the ones that landed.
+    pub landed_when_started_here: usize,
+    /// Mean cost of those landed pieces, every run at them included, reviews too; `None`
+    /// when no one of them has a fully reported cost.
+    pub cost_per_landed_when_started_here: Option<f64>,
+    /// The part of that mean that review runs cost; `None` when the journal holds no
+    /// review run of any of those pieces.
+    pub review_cost_per_landed_when_started_here: Option<f64>,
+    /// Verdict events (LAND + FIX) per piece started here.
     pub review_rounds_per_order: f64,
     /// Verdict events of this row joined by `order_id` because the runs or the verdict
     /// carry no request id (records from before request ids).
     pub verdicts_by_order_id: usize,
     /// Pieces of this row counted by `order_id` because their runs carry no slice id.
     pub pieces_by_order_id: usize,
+    /// Runs of this row that carry no `step` and are counted as build attempts.
+    pub runs_without_step: usize,
 }
 
 /// The rows of a report, and the verdicts that could not be given to one of them.
@@ -90,6 +109,9 @@ pub struct Summary {
     /// Verdicts whose order has runs, but no single one they can be said to judge: they
     /// count in no row.
     pub unjoined_verdicts: usize,
+    /// Runs of a step other than build that belong to no piece with a build attempt: their
+    /// cost is in their own row, but in no piece.
+    pub runs_without_piece: usize,
 }
 
 /// One piece that lands, with every attempt at it: a slice of an order, or for records
@@ -186,6 +208,10 @@ pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
     (kind, tier, offer, account)
 }
 
+fn is_build(e: &Entry) -> bool {
+    matches!(e.step, None | Some(Step::Build))
+}
+
 fn entry_offer_key(e: &Entry) -> String {
     resolve_identity(e).2
 }
@@ -239,7 +265,7 @@ pub fn summarize_joined(
 }
 
 fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
-    /// One attempt at a piece: where a verdict that names it counts.
+    /// One build attempt at a piece: where a verdict that names it counts.
     struct Request {
         piece: Piece,
         /// Row of its winning attempt, else of its first that started.
@@ -247,20 +273,39 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
     }
     #[derive(Default)]
     struct PieceAgg {
+        /// `((ts, file order), row)` of the first build attempt that started.
+        start: Option<((u64, usize), RowKey)>,
         /// Row of the last winning attempt, else of the first that started.
         row: Option<RowKey>,
         has_requests: bool,
         cost: Option<f64>,
         cost_incomplete: bool,
+        /// Reviews' share of `cost`; `None` without a review run.
+        review_cost: Option<f64>,
         rounds: usize,
         by_order_id: usize,
         /// `(ts, file order, landed, row of the judged request)` of the latest verdict.
         latest: Option<(u64, usize, bool, Option<RowKey>)>,
     }
+    impl PieceAgg {
+        /// Every run that started costs money, refused ones and reviews included. A cost
+        /// nobody reported, or a killed run's, leaves the total unknown (never 0.0).
+        fn charge(&mut self, e: &Entry) {
+            match e.cost.filter(|_| !e.inflight) {
+                Some(c) => {
+                    *self.cost.get_or_insert(0.0) += c;
+                    if e.step == Some(Step::Review) {
+                        *self.review_cost.get_or_insert(0.0) += c;
+                    }
+                }
+                None => self.cost_incomplete = true,
+            }
+        }
+    }
     let mut pieces: BTreeMap<Piece, PieceAgg> = BTreeMap::new();
     let mut requests: BTreeMap<String, Request> = BTreeMap::new();
     let mut in_order: BTreeMap<String, BTreeSet<Piece>> = BTreeMap::new();
-    for e in &entries {
+    for (idx, e) in entries.iter().enumerate().filter(|(_, e)| is_build(e)) {
         let Some(piece) = piece_of(e) else {
             continue;
         };
@@ -278,6 +323,13 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         if takes(&agg.row) {
             agg.row = Some(row.clone());
         }
+        if started {
+            let at = (e.ts, idx);
+            if agg.start.as_ref().is_none_or(|(first, _)| at < *first) {
+                agg.start = Some((at, row.clone()));
+            }
+            agg.charge(e);
+        }
         if let Some(request_id) = non_empty(&e.request_id) {
             agg.has_requests = true;
             let request = requests
@@ -287,13 +339,24 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
                 request.row = Some(row);
             }
         }
-        // Every attempt that started costs money, refused ones included. A cost nobody
-        // reported, or a killed attempt's, leaves the piece's total unknown (never 0.0).
-        if started {
-            match e.cost.filter(|_| !e.inflight) {
-                Some(c) => agg.cost = Some(agg.cost.unwrap_or(0.0) + c),
-                None => agg.cost_incomplete = true,
-            }
+    }
+
+    // Reviews, checks and the rest add their cost to the piece: of the attempt they say
+    // they reviewed, else of their own ids.
+    let mut runs_without_piece = 0;
+    for e in entries
+        .iter()
+        .filter(|e| !is_build(e) && !is_start_failed(e))
+    {
+        let reviewed = non_empty(&e.reviews)
+            .and_then(|id| requests.get(id))
+            .map(|r| r.piece.clone());
+        match reviewed
+            .or_else(|| piece_of(e))
+            .and_then(|p| pieces.get_mut(&p))
+        {
+            Some(agg) => agg.charge(e),
+            None => runs_without_piece += 1,
         }
     }
 
@@ -343,6 +406,7 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         passed_cost_known: usize,
         account: String,
         model: String,
+        runs_without_step: usize,
     }
 
     let mut groups: BTreeMap<(String, String, String), Acc> = BTreeMap::new();
@@ -358,6 +422,7 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         slot.account = account;
         slot.model = e.model.clone();
         slot.total_runs += 1;
+        slot.runs_without_step += usize::from(e.step.is_none());
         if e.pass {
             slot.total_passed += 1;
             if let Some(c) = e.cost {
@@ -379,36 +444,49 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
         slot.secs.push(e.seconds);
     }
 
-    // A piece belongs to the row of the request its latest verdict judged; without one, to
-    // the row of its last winning attempt. Its whole cost goes with it.
+    // What a piece cost, and how it went, belongs to the offer it was STARTED with: the row
+    // of its first build attempt. So the figure answers what starting there costs, and an
+    // offer that repairs another's failure is not blamed for it. Only `landed` stays with
+    // the row that landed it.
     #[derive(Default, Clone, Copy)]
     struct RowPieces {
-        pieces: usize,
+        landed: usize,
+        started: usize,
         rounds: usize,
         verdicts_by_order_id: usize,
         pieces_by_order_id: usize,
-        landed: usize,
-        landed_cost: f64,
-        landed_cost_known: usize,
+        landed_started: usize,
+        cost: f64,
+        cost_known: usize,
+        review_cost: f64,
+        reviewed: bool,
     }
     let mut by_row: BTreeMap<RowKey, RowPieces> = BTreeMap::new();
     for (piece, agg) in pieces {
-        let judged = agg.latest.as_ref().and_then(|l| l.3.clone());
-        let Some(row) = judged.or(agg.row) else {
+        let landed = agg.latest.as_ref().is_some_and(|l| l.2);
+        if landed {
+            let judged = agg.latest.as_ref().and_then(|l| l.3.clone());
+            if let Some(row) = judged.or(agg.row) {
+                by_row.entry(row).or_default().landed += 1;
+            }
+        }
+        let Some((_, start)) = agg.start else {
             continue;
         };
-        let r = by_row.entry(row).or_default();
-        r.pieces += 1;
+        let r = by_row.entry(start).or_default();
+        r.started += 1;
         r.rounds += agg.rounds;
         r.verdicts_by_order_id += agg.by_order_id;
         r.pieces_by_order_id += usize::from(matches!(piece, Piece::Order(_)));
-        if agg.latest.is_some_and(|l| l.2) {
-            r.landed += 1;
+        if landed {
+            r.landed_started += 1;
             if !agg.cost_incomplete
                 && let Some(c) = agg.cost
             {
-                r.landed_cost += c;
-                r.landed_cost_known += 1;
+                r.cost += c;
+                r.cost_known += 1;
+                r.review_cost += agg.review_cost.unwrap_or(0.0);
+                r.reviewed |= agg.review_cost.is_some();
             }
         }
     }
@@ -437,21 +515,28 @@ fn aggregate(entries: Vec<Entry>, verdicts: &[VerdictEvent]) -> Summary {
                 cost_per_passed_gate: (acc.passed_cost_known > 0)
                     .then(|| acc.passed_cost_sum / acc.passed_cost_known as f64),
                 landed_orders: p.landed,
-                cost_per_landed_order: (p.landed_cost_known > 0)
-                    .then(|| p.landed_cost / p.landed_cost_known as f64),
-                review_rounds_per_order: if p.pieces > 0 {
-                    p.rounds as f64 / p.pieces as f64
+                pieces_started_here: p.started,
+                landed_when_started_here: p.landed_started,
+                cost_per_landed_when_started_here: (p.cost_known > 0)
+                    .then(|| p.cost / p.cost_known as f64),
+                review_cost_per_landed_when_started_here: p
+                    .reviewed
+                    .then(|| p.review_cost / p.cost_known as f64),
+                review_rounds_per_order: if p.started > 0 {
+                    p.rounds as f64 / p.started as f64
                 } else {
                     0.0
                 },
                 verdicts_by_order_id: p.verdicts_by_order_id,
                 pieces_by_order_id: p.pieces_by_order_id,
+                runs_without_step: acc.runs_without_step,
             }
         })
         .collect();
     Summary {
         rows,
         unjoined_verdicts,
+        runs_without_piece,
     }
 }
 
@@ -546,7 +631,7 @@ mod tests {
         assert_eq!(row.landed_orders, 2);
         // o-1 total cost 2.0 landed; o-2 landed with no reported cost -> mean over 1.
         assert!(
-            (row.cost_per_landed_order.unwrap() - 2.0).abs() < 1e-9,
+            (row.cost_per_landed_when_started_here.unwrap() - 2.0).abs() < 1e-9,
             "{row:?}"
         );
         assert!((row.review_rounds_per_order - 1.5).abs() < 1e-9, "{row:?}");
@@ -600,11 +685,13 @@ mod step2b_tests {
             .iter()
             .find(|r| r.offer == "free-acc/auto/run-429")
             .unwrap();
-        // Latest verdict is FIX: not landed, credited to nobody; rounds on the winner only.
+        // Latest verdict is FIX: not landed, credited to nobody; rounds on the offer the
+        // piece was started with.
         assert_eq!(winner.landed_orders, 0, "{winner:?}");
         assert_eq!(loser.landed_orders, 0, "{loser:?}");
-        assert!(winner.review_rounds_per_order > 0.0, "{winner:?}");
-        assert_eq!(loser.review_rounds_per_order, 0.0, "{loser:?}");
+        assert!(loser.review_rounds_per_order > 0.0, "{loser:?}");
+        assert_eq!(winner.review_rounds_per_order, 0.0, "{winner:?}");
+        assert_eq!(loser.pieces_started_here, 1, "{loser:?}");
         // Intent line collapsed: winner attempts == 1 (not inflated by the inflight row).
         assert_eq!(winner.attempts, 1, "{winner:?}");
     }
@@ -657,7 +744,7 @@ mod step2b_tests {
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            rows[0].cost_per_landed_order, None,
+            rows[0].cost_per_landed_when_started_here, None,
             "null attempt cost must not be treated as 0.0: {:?}",
             rows[0]
         );

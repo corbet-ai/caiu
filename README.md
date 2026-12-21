@@ -10,8 +10,9 @@ Usage for the `cai` family: the run journal and first-pass reporting.
 `runs.jsonl`) and first-pass reporting (`report::summarize` /
 `report::summarize_with_events`) per kind, tier and offer, joined with verdict
 events. The report gives attempts, the true first-pass rate (attempt 1 only),
-median seconds, cost per passed gate, and — joined with verdict events — cost
-per landed order and review rounds per order.
+median seconds, cost per passed gate, and — joined with verdict events — what it
+costs to start a piece with this offer until it lands, and review rounds per
+piece.
 
 A row is one `(kind, tier, offer)`, so an offer serving several kinds or tiers
 keeps separate numbers.
@@ -24,16 +25,9 @@ keeps separate numbers.
 | `slice_id` | one piece that lands | review rounds and cost per landed piece |
 | `request_id` | one attempt at the piece | joining a run and its verdict |
 
-The columns that say "order" (`landed_orders`, `cost_per_landed_order`,
-`review_rounds_per_order`) count **pieces**: a slice of an order, or the whole
-order for records without a `slice_id`.
-
-The cost of a landed piece is the cost of **all** attempts at it, the refused and
-failed ones included, on every offer. It is unknown (and left out of the mean)
-when any of them reported no cost or was killed. The piece, with its cost and
-rounds, belongs to the row of the request its latest verdict judged; without
-such a verdict, to the row of its last winning attempt. So an offer whose
-attempts another offer had to redo does not carry that cost in its own row.
+Where a name says "order" (`landed_orders`, `review_rounds_per_order`), it counts
+**pieces**: a slice of an order, or the whole order for records without a
+`slice_id`.
 
 A verdict counts for the piece of the request it names. Else:
 
@@ -46,6 +40,37 @@ A verdict counts for the piece of the request it names. Else:
 The report says when it used `order_id`: `verdicts_by_order_id` and
 `pieces_by_order_id` in JSON, the columns `verdicts-by-order-id` and
 `pieces-by-order-id` in text.
+
+## What it costs to start with an offer
+
+The cost of a piece is the cost of **all** runs at it: every build attempt, the
+refused and failed ones included, on every offer, and the review, check and other
+runs. It goes, with the piece's rounds, to the row of the **first build attempt**
+that started (earliest `ts`). So an offer that repairs another's failure is not
+blamed for it, and a cheap offer that always needs rescue shows.
+
+| Field | Over | Says |
+|---|---|---|
+| `attempts`, `first_pass_rate`, `total_cost` | the row's own runs | what this offer did itself |
+| `landed_orders` | pieces landed by an attempt of this row | who finished them |
+| `pieces_started_here` | pieces first built here | |
+| `landed_when_started_here` | of those, the landed ones | |
+| `cost_per_landed_when_started_here` | of those, the ones with a fully reported cost | mean cost of one, reviews included |
+| `review_cost_per_landed_when_started_here` | the same pieces | the reviews' part of that mean; `null` without a review run |
+
+A piece's cost is unknown (and left out of the mean) when any run at it reported
+no cost or was killed. What pieces that never landed cost is in no per-landed
+figure; `pieces_started_here` shows how many did not.
+
+## Steps
+
+A run record may say what it did: `step` is `build`, `review`, `check` or
+`other`. A review run has its own `request_id` and names the attempt it reviewed
+in `reviews`; a verdict's `request_id` names that reviewed attempt, never the
+review run. A record without `step` counts as a build attempt, and
+`runs_without_step` says how many of a row's runs that are. A review, check or
+other run of a piece nothing was built for is in no piece; `caiu report` says how
+many on standard error.
 
 ## CLI (`caiu report` and `caiu skip`)
 
@@ -61,11 +86,14 @@ current working directory. When no runs or results exist, `caiu report` prints
 
 Text mode renders left-aligned columns:
 
-`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`
+`kind`, `tier`, `offer`, `attempts`, `first-pass`, `median s`, `cost/pass`, `cost/landed`, `review/landed`, `started-here`, `landed-started-here`, `landed`, `rounds/order`, `verdicts-by-order-id`, `pieces-by-order-id`, `no-step`
+
+`cost/landed` and `review/landed` are the two `..._when_started_here` costs.
 
 `--json` prints a JSON array of `SummaryRow` objects with `null` for unset
 optional metrics (`first_pass_rate`, `total_cost`, `cost_per_passed_gate`,
-`cost_per_landed_order`).
+`cost_per_landed_when_started_here`,
+`review_cost_per_landed_when_started_here`).
 
 ## Source-order skip feedback (`feedback` / `caiu skip`)
 
@@ -95,8 +123,8 @@ Records carry structured fields only, never free text.
 
 `runs.jsonl` lines are byte-compatible with the root `cai` workspace (`cai-u` /
 `cai-h`): field names, `serde` defaults, `skip_serializing_if` attributes and
-`snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id` and
-`request_id` are new, optional and written only when set.
+`snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id`,
+`request_id`, `step` and `reviews` are new, optional and written only when set.
 
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
 crate, which owns its shape and its file lock; outcome lines in it are read past.

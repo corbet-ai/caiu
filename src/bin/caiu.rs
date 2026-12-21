@@ -73,6 +73,13 @@ fn run_report(args: ReportArgs) -> ExitCode {
             summary.unjoined_verdicts
         );
     }
+    if summary.runs_without_piece > 0 {
+        eprintln!(
+            "caiu: {} review, check or other run(s) belong to no piece with a build attempt; \
+             their cost is in no piece",
+            summary.runs_without_piece
+        );
+    }
     let rows = summary.rows;
 
     if args.json {
@@ -112,11 +119,15 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 fp,
                 format!("{:.1}s", r.median_seconds),
                 fmt_cost(r.cost_per_passed_gate),
-                fmt_cost(r.cost_per_landed_order),
+                fmt_cost(r.cost_per_landed_when_started_here),
+                fmt_cost(r.review_cost_per_landed_when_started_here),
+                r.pieces_started_here.to_string(),
+                r.landed_when_started_here.to_string(),
                 r.landed_orders.to_string(),
                 format!("{:.1}", r.review_rounds_per_order),
                 r.verdicts_by_order_id.to_string(),
                 r.pieces_by_order_id.to_string(),
+                r.runs_without_step.to_string(),
             ]
         })
         .collect();
@@ -133,10 +144,14 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 "median s",
                 "cost/pass",
                 "cost/landed",
+                "review/landed",
+                "started-here",
+                "landed-started-here",
                 "landed",
                 "rounds/order",
                 "verdicts-by-order-id",
                 "pieces-by-order-id",
+                "no-step",
             ],
             &table_rows
         )

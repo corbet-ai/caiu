@@ -18,6 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorInfo;
 
+/// What one run did towards its piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Build,
+    Review,
+    Check,
+    Other,
+}
+
 /// One line of `runs.jsonl`. Keeps compatibility with existing `bucket`/`source`/`model` rows
 /// while adding optional `kind`/`tier`/`account`/`pool`/`pools` fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +57,13 @@ pub struct RunRecord {
     /// The one attempt at the piece. A verdict that names the same request is joined by it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request_id: String,
+    /// What this run did. A record without it counts as a build attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
+    /// On a review run: the `request_id` of the attempt it reviewed (the run itself has its
+    /// own). A verdict on the piece names that one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reviews: String,
     /// Declared offer key (`account/model/access`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub offer: String,
@@ -156,6 +173,8 @@ mod tests {
             order_id: "o-1".into(),
             slice_id: String::new(),
             request_id: String::new(),
+            step: None,
+            reviews: String::new(),
             offer: "acc/m1/a1".into(),
             harness: String::new(),
             maker: String::new(),
@@ -188,6 +207,8 @@ mod tests {
         assert!(!obj.contains_key("inflight"));
         assert!(!obj.contains_key("slice_id"));
         assert!(!obj.contains_key("request_id"));
+        assert!(!obj.contains_key("step"));
+        assert!(!obj.contains_key("reviews"));
         assert!(!obj.contains_key("pools"));
         assert_eq!(obj["error"]["kind"], "start_failed");
 
