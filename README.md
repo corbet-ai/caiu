@@ -6,10 +6,9 @@
 
 Usage for the `cai` family: the run journal and first-pass reporting.
 
-`caiu` provides the usage journal (`RunRecord` + file-locked, fsynced `append` to
-`runs.jsonl`) and first-pass reporting (`report::summarize` /
-`report::summarize_with_events`) per kind, tier and offer, joined with verdict
-events. The report gives attempts, the true first-pass rate (attempt 1 only),
+`caiu` provides the usage journal (`RunRecord` + `append` to `runs.jsonl`) and
+first-pass reporting (`report::summarize` / `report::summarize_with_events`) per
+kind, tier and offer, joined with verdict events. The report gives attempts, the true first-pass rate (attempt 1 only),
 median seconds, cost per passed gate, and — joined with verdict and outcome
 events — what it costs to start a piece with this offer until it lands, and
 review rounds per piece.
@@ -17,7 +16,12 @@ review rounds per piece.
 A row is one `(kind, tier, offer)`, so an offer serving several kinds or tiers
 keeps separate numbers.
 
-A journal written from this version on is not safe to read for a `cai` built
+`append` writes through `caih::append_record`: writers take turns under
+`<journal>.lock`, an unfinished last line (a writer that was killed, a full disk)
+is moved to `<journal>.torn` before the next line is written, so no line is glued
+to it, and the line is on the disk when `append` returns.
+
+A journal written from this version on may not be readable by a `cai` built
 before it: it can hold the error kind `unsupported`, which an older reader may
 refuse.
 

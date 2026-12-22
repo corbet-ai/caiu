@@ -1,4 +1,4 @@
-//! `caiu`: the usage journal (`runs.jsonl`, one line per attempt, file-locked append) and
+//! `caiu`: the usage journal (`runs.jsonl`, one line per attempt, locked append) and
 //! first-pass reporting per kind, tier and offer, with the verdict join.
 //!
 //! The journal holds one JSON line per attempt. Token counts and cost are `null` when
@@ -9,10 +9,9 @@ pub mod feedback;
 pub mod report;
 pub mod table;
 
-use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// The error record of a run line. Its shape is `caih`'s.
@@ -118,45 +117,12 @@ pub struct RunRecord {
     pub time_limit_secs: Option<u64>,
 }
 
-/// Lock file serializing concurrent journal appends (fifty `cai run` processes share one
-/// journal; lines must never interleave).
-fn journal_lock_path(path: &Path) -> std::path::PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "runs.jsonl".to_string());
-    name.push_str(".lock");
-    path.with_file_name(name)
-}
-
-/// Append one `RunRecord` JSON line to `path` under an exclusive file lock (created beside
-/// the journal), fsynced before release: concurrent writers never interleave a line.
+/// Append one `RunRecord` JSON line to `path` through [`caih::append_record`], the writer
+/// `caih` uses for its own journal: writers take turns under `<path>.lock`, an unfinished
+/// last line is moved to `<path>.torn` first, the line is fsynced, and the journal is left as
+/// it was when that fails. The file and its directory are created when missing.
 pub fn append(path: &Path, record: &RunRecord) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-    let lock_path = journal_lock_path(path);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("cannot open journal lock {}", lock_path.display()))?;
-    lock.lock().context("cannot lock journal")?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    let mut line = serde_json::to_string(record)?;
-    line.push('\n');
-    f.write_all(line.as_bytes())?;
-    f.sync_all()
-        .with_context(|| format!("cannot sync {}", path.display()))?;
-    Ok(())
+    caih::append_record(path, &serde_json::to_string(record)?)
 }
 
 #[cfg(test)]
@@ -224,6 +190,19 @@ mod tests {
 
         let parsed: RunRecord = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed, rec);
+
+        // A writer that died mid-line: its bytes are moved aside, not glued to the next line.
+        let torn = br#"{"ts":101,"kind":"ac"#;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&journal)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, torn))
+            .unwrap();
+        append(&journal, &rec).unwrap();
+        let after = std::fs::read_to_string(&journal).unwrap();
+        assert_eq!(after, format!("{0}\n{0}\n", lines[0]));
+        let aside = std::fs::read(dir.path().join("nested").join("runs.jsonl.torn")).unwrap();
+        assert_eq!(aside.trim_ascii_end(), torn);
     }
 
     /// The journal's wire shape of an error, whatever `caih` does to its types.
