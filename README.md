@@ -186,8 +186,8 @@ Whether an answer was good is the first-pass rate's matter.
 | failed for a reason of ours, or one that cannot be told | `unsupported`, `killed_by_signal`, `observer_*`, any kind not known here | unchanged |
 
 A run that has not ended counts nowhere, and a `start_failed` one does not
-either. A refusal of ours that the writer records as `harness_error` cannot be
-told from one of the offer's and counts.
+either. An older line that records a refusal of ours as `harness_error` cannot be
+told from a failure of the offer and counts.
 
 At `SKIP_AFTER_CONSECUTIVE_FAILURES = 3` the offer is **dropped**:
 `should_skip()` is true for `SKIP_PAUSE_SECONDS = 3600`, or for the longer wait
