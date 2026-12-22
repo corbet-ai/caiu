@@ -17,6 +17,10 @@ review rounds per piece.
 A row is one `(kind, tier, offer)`, so an offer serving several kinds or tiers
 keeps separate numbers.
 
+A journal written from this version on is not safe to read for a `cai` built
+before it: it can hold the error kind `unsupported`, which an older reader may
+refuse.
+
 ## Three ids
 
 | Id | Means | Used for |
