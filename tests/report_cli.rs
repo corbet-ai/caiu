@@ -43,8 +43,8 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
     )
     .unwrap();
 
-    append_verdict(&events, &judged("o-1", "FIX", "rev-a", 10)).unwrap();
-    append_verdict(&events, &judged("o-1", "LAND", "rev-a", 20)).unwrap();
+    append_verdict(&events, &judged("o-1", "FIX", "rev-a@git.example.org", 10)).unwrap();
+    append_verdict(&events, &judged("o-1", "LAND", "rev-a@git.example.org", 20)).unwrap();
     land(&events, "o-1");
 
     let text_out = Command::new(env!("CARGO_BIN_EXE_caiu"))
@@ -191,7 +191,7 @@ fn verdicts_stay_in_the_kind_tier_offer_row_of_their_order() {
         ("o-2", "FIX", 30),
         ("o-3", "FIX", 40),
     ] {
-        append_verdict(&events, &judged(order, verdict, "rev", ts)).unwrap();
+        append_verdict(&events, &judged(order, verdict, "rev@git.example.org", ts)).unwrap();
     }
     land(&events, "o-1");
 

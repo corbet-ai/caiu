@@ -1118,9 +1118,21 @@ mod tests {
             ),
         )
         .unwrap();
-        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r1", 10)).unwrap();
-        append_verdict(&events, &super::tests::verdict("o-1", "LAND", "r1", 20)).unwrap();
-        append_verdict(&events, &super::tests::verdict("o-2", "LAND", "r2", 30)).unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-1", "FIX", "r1@git.example.org", 10),
+        )
+        .unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-1", "LAND", "r1@git.example.org", 20),
+        )
+        .unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-2", "LAND", "r2@git.example.org", 30),
+        )
+        .unwrap();
         land(&events, "o-1", "r1");
         land(&events, "o-2", "r2");
 
@@ -1187,9 +1199,21 @@ mod step2b_tests {
             ),
         )
         .unwrap();
-        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r1", 10)).unwrap();
-        append_verdict(&events, &super::tests::verdict("o-1", "LAND", "r1", 20)).unwrap();
-        append_verdict(&events, &super::tests::verdict("o-1", "FIX", "r2", 30)).unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-1", "FIX", "r1@git.example.org", 10),
+        )
+        .unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-1", "LAND", "r1@git.example.org", 20),
+        )
+        .unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-1", "FIX", "r2@git.example.org", 30),
+        )
+        .unwrap();
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         let winner = rows
             .iter()
@@ -1250,7 +1274,11 @@ mod step2b_tests {
             ),
         )
         .unwrap();
-        append_verdict(&events, &super::tests::verdict("o-mix", "LAND", "r1", 10)).unwrap();
+        append_verdict(
+            &events,
+            &super::tests::verdict("o-mix", "LAND", "r1@git.example.org", 10),
+        )
+        .unwrap();
         super::tests::land(&events, "o-mix", "r1");
         let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
         assert_eq!(rows.len(), 1);

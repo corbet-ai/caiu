@@ -17,7 +17,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "caie"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-ai/caie.git?rev=117c140a536d19fee735878b6f028b58886c046d#117c140a536d19fee735878b6f028b58886c046d"
+source = "git+https://git.corbet.ch/corbet-ai/caie.git?rev=4d5b5e2f83bcf5ad6c04cc4db81e43651e0be938#4d5b5e2f83bcf5ad6c04cc4db81e43651e0be938"
 dependencies = [
  "anyhow",
  "serde",
