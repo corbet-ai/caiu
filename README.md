@@ -236,6 +236,12 @@ crate, which owns its shape and its file lock.
 Not here: no optimiser, no dynamic ranking, no credential storage, no background
 polling daemon.
 
+## Scripts in this repository
+
+`token-usage/` holds two small shell tools: `persess.sh` sums one session
+transcript's token use for a day, and `loc.sh` counts the lines that landed
+in a folder of repositories since a chosen time. See `token-usage/README.md`.
+
 ## Build and checks
 
 ```sh
