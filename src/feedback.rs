@@ -140,7 +140,7 @@ pub fn feedback_reading(
             first_attempts: acc.first_attempts,
             first_passes: acc.first_passes,
             first_pass_rate: (acc.first_attempts > 0)
-                .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
+                .then_some((acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
             consecutive_first_attempt_failures: acc.consecutive_first_attempt_failures,
             skip_until: acc.skip_until,
             last_outcome: acc.last_outcome,

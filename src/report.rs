@@ -975,7 +975,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 first_attempts: acc.first_attempts,
                 first_passes: acc.first_passes,
                 first_pass_rate: (acc.first_attempts > 0)
-                    .then(|| (acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
+                    .then_some((acc.first_passes as f64 / acc.first_attempts as f64) * 100.0),
                 runs_not_judged: acc.not_judged,
                 runs_in_flight: acc.in_flight,
                 runs_unknown: acc.unknown,
@@ -983,7 +983,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 total_cost: (acc.cost_known > 0).then_some(acc.cost_sum),
                 cost_known_attempts: acc.cost_known,
                 cost_per_passed_gate: (acc.passed_cost_known > 0)
-                    .then(|| acc.passed_cost_sum / acc.passed_cost_known as f64),
+                    .then_some(acc.passed_cost_sum / acc.passed_cost_known as f64),
                 landed_orders: p.landed,
                 never_landed,
                 pieces_started_here: p.started,
@@ -1001,7 +1001,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                     .map(|cost| cost / p.landed_cost_known as f64),
                 cost_per_landed_when_started_here_incomplete: p.closed_cost_unknown > 0,
                 review_cost_per_landed_when_started_here: (p.reviewed && figured)
-                    .then(|| p.review_cost / p.landed_cost_known as f64),
+                    .then_some(p.review_cost / p.landed_cost_known as f64),
                 disagreements_started_here: p.disagreements,
                 review_rounds_per_order: if p.started > 0 {
                     p.rounds as f64 / p.started as f64
