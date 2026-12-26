@@ -17,4 +17,5 @@ Settings (environment or the settings file `TOKEN_USAGE_SETTINGS`, default
 of `<name>`): `TOKEN_USAGE_DAY` (day `YYYY-MM-DD` for `persess.sh`, default
 today), `TOKEN_USAGE_ROOT` (folder holding the repos for `loc.sh`, default
 `.`), `TOKEN_USAGE_SINCE` (from when `loc.sh` counts, default today at
-00:00). Needs `jq` for `persess.sh` and `git` for `loc.sh`.
+00:00). `loc.sh` fetches nothing: it counts what the last fetch of each repo brought.
+Needs `jq` for `persess.sh` and `git` for `loc.sh`.

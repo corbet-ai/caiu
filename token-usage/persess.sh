@@ -3,6 +3,8 @@
 # cache-read, cache-write and output tokens for TOKEN_USAGE_DAY (default today),
 # the session's cwd and the first 8 characters of the transcript file name.
 set -eu
+[ $# -eq 1 ] || { echo "usage: ${0##*/} <transcript.jsonl>" >&2; exit 2; }
+[ -r "$1" ] && [ -f "$1" ] || { echo "${0##*/}: cannot read the transcript $1" >&2; exit 2; }
 conf=${TOKEN_USAGE_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caiu/token-usage.sh}
 # shellcheck source=/dev/null
 if [ -f "$conf" ]; then . "$conf"; fi
