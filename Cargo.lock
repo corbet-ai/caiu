@@ -17,7 +17,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "caie"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-ai/caie.git?rev=4d5b5e2f83bcf5ad6c04cc4db81e43651e0be938#4d5b5e2f83bcf5ad6c04cc4db81e43651e0be938"
+source = "git+https://git.corbet.ch/corbet-ai/caie.git?rev=ada18dce252501fc99ce868642544524c759ea27#ada18dce252501fc99ce868642544524c759ea27"
 dependencies = [
  "anyhow",
  "serde",
@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "caih"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=8444a093155584d4f2b795059b2ea37e2ea6a30a#8444a093155584d4f2b795059b2ea37e2ea6a30a"
+source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=424c45686c371862709469988d9eac3698327e10#424c45686c371862709469988d9eac3698327e10"
 dependencies = [
  "anyhow",
  "cfrgl",
@@ -37,7 +37,6 @@ dependencies = [
  "serde_ignored",
  "serde_json",
  "toml",
- "wait-timeout",
 ]
 
 [[package]]
@@ -331,15 +330,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "wait-timeout"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "windows-link"
