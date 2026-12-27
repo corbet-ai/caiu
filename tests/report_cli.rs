@@ -1375,3 +1375,333 @@ fn a_row_with_no_ended_run_shows_no_rate_and_no_time() {
         assert!(!line.contains("0.0s"), "{line}");
     }
 }
+
+/// One build line at piece `(o-1, s)` by the offer `offer`.
+fn by(offer: &str, request: &str, extra: &str) -> String {
+    format!(
+        r#"{{"kind":"act","tier":"fast","offer":"{offer}","order_id":"o-1","slice_id":"s","request_id":"{request}","model":"m","seconds":1.0,{extra}}}"#
+    )
+}
+
+/// `field` of the row of `offer`.
+fn of(journal: &Journal, offer: &str, field: &str) -> serde_json::Value {
+    let rows = journal.json();
+    let row = rows.iter().find(|r| r["offer"] == offer);
+    row.unwrap_or_else(|| panic!("no row {offer}: {rows:?}"))[field].clone()
+}
+
+const INTENT: &str = r#""pass":false,"inflight":true,"ts":1"#;
+
+#[test]
+fn a_killed_run_is_not_hidden_by_another_run_with_its_ids() {
+    let done = r#""pass":true,"cost":1.0"#;
+    for (case, lines) in [
+        (
+            "after a finished one",
+            vec![by("a", "r", done), by("a", "r", INTENT)],
+        ),
+        (
+            "before a retry",
+            vec![
+                by("a", "r", INTENT),
+                by("a", "r", INTENT),
+                by("a", "r", done),
+            ],
+        ),
+    ] {
+        let journal = Journal::new(&lines, &[outcome("o-1", "s", "r", true)]);
+        assert_eq!(of(&journal, "a", "runs_unknown"), 1, "{case}");
+        assert!(
+            of(&journal, "a", "cost_per_landed_when_started_here").is_null(),
+            "{case}"
+        );
+    }
+    // Another kind's completion is another run's.
+    let other = by("a", "r", done).replace(r#""kind":"act""#, r#""kind":"plan""#);
+    let journal = Journal::new(&[by("a", "r", INTENT), other], &[]);
+    assert_eq!(
+        column(&journal.json(), "runs_unknown")[0],
+        ("act".to_owned(), 1.into())
+    );
+    // The right case: each intent line is ended by its own completion.
+    let journal = Journal::new(
+        &[
+            by("a", "r", INTENT),
+            by("a", "r", done),
+            by("a", "r", INTENT),
+            by("a", "r", done),
+        ],
+        &[],
+    );
+    assert_eq!(of(&journal, "a", "runs_unknown"), 0);
+    assert_eq!(of(&journal, "a", "attempts"), 2);
+}
+
+#[test]
+fn a_fallback_that_answered_gets_the_landing_not_the_attempt_that_failed() {
+    let timed_out = r#""pass":false,"error":{"kind":"timed_out"}"#;
+    let answered = r#""pass":false"#;
+    for lines in [
+        vec![by("a", "r", timed_out), by("b", "r", answered)],
+        vec![by("a", "r", INTENT), by("b", "r", answered)],
+        // and a later failure does not take it from the one that answered
+        vec![by("b", "r", answered), by("a", "r", timed_out)],
+        // nor a later unjudged answer from the winner
+        vec![
+            by("b", "r", r#""pass":true,"winner":true"#),
+            by("a", "r", answered),
+        ],
+    ] {
+        for (landed, field) in [(true, "landed_orders"), (false, "never_landed")] {
+            let journal = Journal::new(&lines, &[outcome("o-1", "s", "r", landed)]);
+            assert_eq!(of(&journal, "b", field), 1, "{lines:?}");
+            assert_eq!(of(&journal, "a", field), 0, "{lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_attempt_is_not_credited_with_a_landing_of_an_unknown_request() {
+    let lines = [
+        by("a", "r-1", r#""pass":true,"winner":true"#),
+        by("b", "r-2", r#""pass":false"#),
+    ];
+    let journal = Journal::new(
+        &lines,
+        &[
+            job_verdict("o-1", "s", "LAND", 10, "r-1"),
+            job_verdict("o-1", "s", "FIX", 20, "r-2"),
+            outcome("o-1", "s", "r-9", true),
+        ],
+    );
+    assert_eq!(of(&journal, "a", "landed_orders"), 1);
+    assert_eq!(of(&journal, "b", "landed_orders"), 0);
+
+    // Without winner:true, a later FIX must not hide the earlier LAND verdict.
+    let unjudged = [
+        by("a", "r-1", r#""step":"build","pass":false"#),
+        by("b", "r-2", r#""step":"build","pass":false"#),
+    ];
+    let journal = Journal::new(
+        &unjudged,
+        &[
+            job_verdict("o-1", "s", "LAND", 10, "r-1"),
+            job_verdict("o-1", "s", "FIX", 20, "r-2"),
+            outcome("o-1", "s", "r-9", true),
+        ],
+    );
+    assert_eq!(of(&journal, "a", "landed_orders"), 1);
+    assert_eq!(of(&journal, "b", "landed_orders"), 0);
+
+    // Right case: a later LAND credits that attempt.
+    let journal = Journal::new(
+        &unjudged,
+        &[
+            job_verdict("o-1", "s", "LAND", 10, "r-1"),
+            job_verdict("o-1", "s", "FIX", 20, "r-2"),
+            job_verdict("o-1", "s", "LAND", 30, "r-2"),
+            outcome("o-1", "s", "r-9", true),
+        ],
+    );
+    assert_eq!(of(&journal, "a", "landed_orders"), 0);
+    assert_eq!(of(&journal, "b", "landed_orders"), 1);
+}
+
+#[test]
+fn a_run_without_a_time_is_not_the_first_one_of_a_piece() {
+    let stamped_a = by("a", "r-1", r#""ts":1000,"pass":false"#);
+    let unstamped_b = by("b", "r-2", r#""pass":false"#);
+    for lines in [
+        [stamped_a.clone(), unstamped_b.clone()],
+        [unstamped_b, stamped_a],
+    ] {
+        let journal = Journal::new(&lines, &[]);
+        assert_eq!(of(&journal, "a", "pieces_started_here"), 1, "{lines:?}");
+        assert_eq!(of(&journal, "b", "pieces_started_here"), 0, "{lines:?}");
+    }
+
+    // Two unstamped runs keep file order; two stamped runs use the earlier timestamp.
+    let journal = Journal::new(
+        &[
+            by("a", "r-1", r#""pass":false"#),
+            by("b", "r-2", r#""pass":false"#),
+        ],
+        &[],
+    );
+    assert_eq!(of(&journal, "a", "pieces_started_here"), 1);
+    assert_eq!(of(&journal, "b", "pieces_started_here"), 0);
+
+    let journal = Journal::new(
+        &[
+            by("b", "r-2", r#""ts":2000,"pass":false"#),
+            by("a", "r-1", r#""ts":1000,"pass":false"#),
+        ],
+        &[],
+    );
+    assert_eq!(of(&journal, "a", "pieces_started_here"), 1);
+    assert_eq!(of(&journal, "b", "pieces_started_here"), 0);
+}
+
+#[test]
+fn a_start_failed_or_inflight_winner_does_not_capture_the_piece() {
+    let started_a = by("a", "r-1", r#""pass":false"#);
+    let bad_winner = r#""winner":true,"error":{"kind":"start_failed"}"#;
+    let inflight_winner = r#""pass":false,"inflight":true,"winner":true,"ts":1"#;
+    for (label, extra, req) in [
+        ("start_failed other req", bad_winner, "r-2"),
+        ("start_failed same req", bad_winner, "r-1"),
+        ("inflight winner other req", inflight_winner, "r-2"),
+        ("inflight winner same req", inflight_winner, "r-1"),
+    ] {
+        for (landed, field) in [(true, "landed_orders"), (false, "never_landed")] {
+            let journal = Journal::new(
+                &[started_a.clone(), by("b", req, extra)],
+                &[outcome("o-1", "s", "r-1", landed)],
+            );
+            assert_eq!(of(&journal, "a", field), 1, "{label} {field}");
+            assert!(
+                journal
+                    .json()
+                    .iter()
+                    .all(|r| r["offer"] != "b" || r[field] == 0),
+                "{label} {field}: {:?}",
+                journal.json()
+            );
+        }
+    }
+
+    // Right case: a started, finished winner takes the piece.
+    for (landed, field) in [(true, "landed_orders"), (false, "never_landed")] {
+        let journal = Journal::new(
+            &[
+                started_a.clone(),
+                by("b", "r-1", r#""pass":true,"winner":true"#),
+            ],
+            &[outcome("o-1", "s", "r-1", landed)],
+        );
+        assert_eq!(of(&journal, "b", field), 1, "{field}");
+        assert_eq!(of(&journal, "a", field), 0, "{field}");
+    }
+}
+
+#[test]
+fn a_dangling_symlink_waits_for_the_targets_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let target = real_dir.join("runs.jsonl");
+    let link = dir.path().join("runs.jsonl");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let lock_path = real_dir.join("runs.jsonl.lock");
+    let lock = std::fs::File::create(&lock_path).unwrap();
+    lock.lock().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .args(["report", "--json"])
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let line = by("a", "r", r#""pass":true"#);
+    std::fs::write(&target, format!("{line}\n")).unwrap();
+    lock.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!dir.path().join("runs.jsonl.lock").exists());
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{stderr}");
+
+    // Existing symlink target also waits on the target's lock.
+    let (head, rest) = line.split_at(10);
+    std::fs::write(&target, head).unwrap();
+    lock.lock().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .args(["report", "--json"])
+        .current_dir(dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    std::fs::write(&target, format!("{head}{rest}\n")).unwrap();
+    lock.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{stderr}");
+}
+
+#[test]
+fn a_landing_without_a_time_is_not_the_earliest_one() {
+    let lines = [
+        by("a", "r-1", r#""pass":true"#),
+        by("b", "r-2", r#""pass":true"#),
+    ];
+    let unstamped = outcome("o-1", "s", "r-2", true).replace(r#","ts":99"#, "");
+    let journal = Journal::new(&lines, &[unstamped, outcome("o-1", "s", "r-1", true)]);
+    assert_eq!(of(&journal, "a", "landed_orders"), 1);
+    assert_eq!(of(&journal, "b", "landed_orders"), 0);
+}
+
+#[test]
+fn a_review_of_a_piece_that_never_started_is_said_to_be_in_no_piece() {
+    let journal = Journal::new(
+        &[
+            by("a", "r", r#""pass":false,"error":{"kind":"start_failed"}"#),
+            by(
+                "rev",
+                "x",
+                r#""pass":true,"step":"review","reviews":"r","cost":5.0"#,
+            ),
+        ],
+        &[],
+    );
+    let stderr = String::from_utf8(journal.run().stderr).unwrap();
+    assert!(
+        stderr.contains("1 review, check or other run(s)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unreported_time_or_an_impossible_cost_is_unknown() {
+    let journal = Journal::new(
+        &[
+            by("open", "r-1", INTENT),
+            by("minus", "r-2", r#""pass":true,"winner":true,"cost":-1.0"#),
+        ],
+        &[outcome("o-1", "s", "r-2", true)],
+    );
+    assert!(of(&journal, "open", "median_seconds").is_null());
+    assert_eq!(of(&journal, "minus", "median_seconds"), 1.0);
+    assert!(of(&journal, "minus", "total_cost").is_null());
+    assert!(of(&journal, "minus", "cost_per_passed_gate").is_null());
+}
+
+#[test]
+fn the_report_waits_for_a_writer_to_finish_its_line() {
+    let line = by("a", "r", r#""pass":true"#);
+    let (head, rest) = line.split_at(10);
+    let journal = Journal::new(&[], &[]);
+    let runs = journal.0.path().join("runs.jsonl");
+    std::fs::write(&runs, head).unwrap();
+    let lock = std::fs::File::create(journal.0.path().join("runs.jsonl.lock")).unwrap();
+    lock.lock().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_caiu"))
+        .args(["report", "--json"])
+        .current_dir(journal.0.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(&runs, format!("{head}{rest}\n")).unwrap();
+    lock.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -221,11 +221,8 @@ fn run_report(args: ReportArgs) -> ExitCode {
                 r.attempts.to_string(),
                 fp,
                 // no run of the row has ended: there is no time to show
-                if r.attempts == 0 {
-                    "-".into()
-                } else {
-                    format!("{:.1}s", r.median_seconds)
-                },
+                r.median_seconds
+                    .map_or_else(|| "-".into(), |s| format!("{s:.1}s")),
                 fmt_cost(r.cost_per_passed_gate),
                 if r.cost_per_landed_when_started_here_incomplete {
                     format!(

@@ -1,7 +1,7 @@
 # token-usage: what a day of agent sessions cost
 
 `persess.sh` reads one agent session transcript (`*.jsonl`) and prints one
-line: calls, model, cache-read, cache-write and output tokens for the chosen
+line per model that answered that day: calls, model, cache-read, cache-write and output tokens for the chosen
 day, the session's cwd and the first 8 characters of the transcript name.
 `loc.sh` counts commits and added/removed lines that reached `origin/main`
 since a chosen time in every repo under a chosen root (locks, JSON, fixtures

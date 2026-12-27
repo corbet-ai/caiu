@@ -64,14 +64,14 @@ An outcome belongs to the piece of its request, else of its `order_id` and
 On standard error `caiu report` says how many verdicts and outcomes count in no
 row, each with its reason (no build run carries the order; the piece has only
 runs that never started; the order has several pieces or only other requests; it
-names no order), how many pieces carry a disagreement, how many verdicts are
+names no order and no request a run names), how many pieces carry a disagreement, how many verdicts are
 bound to no commit range, and how many attempts that did not land are in no row.
 
 No journal fails as a whole for one line. A line that cannot be read, in the run
 files or in `events.jsonl`, is named with its file and number and counted; it is
 in no figure, so a cost it held is missing. `caiu skip` names such run lines
-too. Lines of the old form are counted: a run line with an `order_id` without
-`slice_id` and `request_id`, and an event line from before the three ids. An old
+too. Lines of the old form are counted: a run line with an `order_id` missing
+`slice_id` or `request_id`, and an event line from before the three ids. An old
 run is read by order id; an old verdict is bound to no commit range; an old
 outcome proves no landing.
 `report::summarize_joined` returns all of this to a library caller;
@@ -213,13 +213,12 @@ ranking, scoring, or optimisation lives in `caiu`.
 
 ## The record shape and wire compatibility
 
-One JSON line per attempt in `runs.jsonl`, and one JSON line per verdict in
+One JSON line per attempt in `runs.jsonl`, and one JSON line per verdict or outcome in
 `events.jsonl`. Tokens (`tokens_in`, `tokens_out`, `tokens_cached`) and `cost`
 are always serialised (`null` when the harness reports none — never invented).
 Records carry structured fields only, never free text.
 
-`runs.jsonl` lines are byte-compatible with the root `cai` workspace (`cai-u` /
-`cai-h`): field names, `serde` defaults, `skip_serializing_if` attributes and
+`runs.jsonl` lines are byte-compatible with `cai` and `caih`: field names, `serde` defaults, `skip_serializing_if` attributes and
 `snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id`,
 `request_id`, `step`, `reviews` and `time_limit_secs` are new, optional and
 written only when set.

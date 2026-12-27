@@ -68,7 +68,7 @@ pub fn feedback_reading(
     let runs = load_entries(runs_path, results_path)?;
     let (mut entries, broken) = (runs.entries, runs.broken);
     // The streak and the pause go by time; lines without one keep the order of the files.
-    entries.sort_by_key(|e| e.ts);
+    entries.sort_by_key(|e| e.ts.unwrap_or(0));
 
     #[derive(Default)]
     struct Acc {
@@ -109,14 +109,13 @@ pub fn feedback_reading(
                         .and_then(|error| error.get("retry_after_secs")?.as_u64());
                     // Only a try made after the pause was over doubles it: runs that
                     // fail side by side are one failure of the offer, not several tries.
+                    let ts = e.ts.unwrap_or(0);
                     slot.pause = match slot.skip_until {
                         None => SKIP_PAUSE_SECONDS,
-                        Some(until) if e.ts >= until => {
-                            (slot.pause * 2).min(SKIP_PAUSE_MAX_SECONDS)
-                        }
+                        Some(until) if ts >= until => (slot.pause * 2).min(SKIP_PAUSE_MAX_SECONDS),
                         Some(_) => slot.pause,
                     };
-                    let until = e.ts.saturating_add(named.unwrap_or(0).max(slot.pause));
+                    let until = ts.saturating_add(named.unwrap_or(0).max(slot.pause));
                     slot.skip_until = slot.skip_until.max(Some(until));
                 }
             }
@@ -154,29 +153,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fail_fail_pass_resets_streak_and_is_not_skipped() {
+    fn fail_fail_fail_pass_resets_streak_and_is_not_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().join("runs.jsonl");
-        std::fs::write(
-            &runs,
-            concat!(
-                r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
-                "\n",
-                r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-2","model":"m1","attempt":1,"pass":false,"seconds":1.0}"#,
-                "\n",
-                r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-3","model":"m1","attempt":1,"pass":true,"seconds":1.0}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let line = |order: u64, end: &str| {
+            format!(
+                r#"{{"ts":{},"kind":"act","tier":"fast","offer":"acc1/m1/a1","order_id":"o-{order}","model":"m1","attempt":1,"seconds":1.0,{end}}}"#,
+                now - 10 + order
+            ) + "\n"
+        };
+        let failed = r#""pass":false,"error":{"kind":"timed_out"}"#;
+        let mut text: String = (1..=3).map(|order| line(order, failed)).collect();
+        let read = |text: &str| {
+            std::fs::write(&runs, text).unwrap();
+            feedback(&runs, &dir.path().join("missing.jsonl")).unwrap()
+        };
+        assert!(read(&text)[0].should_skip());
 
-        let rows = feedback(&runs, &dir.path().join("missing.jsonl")).unwrap();
+        text.push_str(&line(4, r#""pass":true"#));
+        let rows = read(&text);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert!(!row.should_skip());
+        assert_eq!(row.skip_until, None);
         assert_eq!(row.consecutive_first_attempt_failures, 0);
         assert_eq!(row.last_outcome, Some(true));
-        assert_eq!(row.first_attempts, 3);
+        assert_eq!(row.first_attempts, 4);
         assert_eq!(row.first_passes, 1);
     }
 

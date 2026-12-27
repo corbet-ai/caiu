@@ -16,8 +16,9 @@
 //! A journal never fails as a whole for one line: what cannot be used is counted and named
 //! in [`Summary`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,7 +32,7 @@ use crate::error::ErrorKind;
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
     #[serde(default)]
-    pub(crate) ts: u64,
+    pub(crate) ts: Option<u64>,
     #[serde(default)]
     pub(crate) step: Option<Step>,
     #[serde(default)]
@@ -100,7 +101,8 @@ pub struct SummaryRow {
     /// Runs with no line saying they ended and older than their time limit: nobody knows how
     /// they ended. A crash shows here.
     pub runs_unknown: usize,
-    pub median_seconds: f64,
+    /// `None` when no run of the row has ended.
+    pub median_seconds: Option<f64>,
     /// Sum of reported costs (`null` costs contribute nothing and are counted separately).
     pub total_cost: Option<f64>,
     pub cost_known_attempts: usize,
@@ -263,17 +265,51 @@ pub(crate) struct Runs {
     pub(crate) broken: Vec<BrokenLine>,
 }
 
-fn read_jsonl(path: &Path, out: &mut Runs) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
+/// The journal's lock shared with other readers, `None` when no writer has made it yet:
+/// reading creates no file.
+fn lock_shared(journal: &Path) -> Result<Option<File>> {
+    let mut name = journal.as_os_str().to_owned();
+    name.push(".lock");
+    let path = PathBuf::from(name);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("cannot open {}", path.display())),
+    };
+    file.lock_shared()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    Ok(Some(file))
+}
+
+/// Run `read` while no writer of `journal` is at work. A first writer may make the lock
+/// file while an unlocked read is under way: then it is read again, under the lock.
+fn under_shared_lock<T>(journal: &Path, mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let held = lock_shared(journal)?;
+    let got = read()?;
+    if held.is_none()
+        && let Some(_held) = lock_shared(journal)?
+    {
+        return read();
     }
-    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(got)
+}
+
+fn read_jsonl(path: &Path, out: &mut Runs) -> Result<()> {
+    // The writer locks beside the file a link leads to.
+    let real = identity(path);
+    let bytes = under_shared_lock(&real, || match std::fs::read(&real) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
+    })?;
     for (idx, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
         if line.trim_ascii().is_empty() {
             continue;
         }
         match serde_json::from_slice::<Entry>(line) {
-            Ok(entry) => {
+            Ok(mut entry) => {
+                // No run costs less than nothing: such a figure says nothing.
+                entry.cost = entry.cost.filter(|cost| *cost >= 0.0);
                 let without = |id| non_empty(id).is_none();
                 out.old_form += usize::from(
                     !without(&entry.order_id)
@@ -291,17 +327,17 @@ fn read_jsonl(path: &Path, out: &mut Runs) -> Result<()> {
     Ok(())
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(|a, b| a.total_cmp(b));
     let n = values.len();
     if n == 0 {
-        return 0.0;
+        return None;
     }
-    if n % 2 == 1 {
+    Some(if n % 2 == 1 {
         values[n / 2]
     } else {
         (values[n / 2 - 1] + values[n / 2]) / 2.0
-    }
+    })
 }
 
 pub(crate) fn is_start_failed(e: &Entry) -> bool {
@@ -379,7 +415,7 @@ pub const UNNAMED_TIME_LIMIT_SECS: u64 = 86_400;
 
 /// Whether an unfinished run is older than it may get: it will not end any more.
 fn is_overdue(e: &Entry, now: u64) -> bool {
-    now.saturating_sub(e.ts) > e.time_limit_secs.unwrap_or(UNNAMED_TIME_LIMIT_SECS)
+    now.saturating_sub(e.ts.unwrap_or(0)) > e.time_limit_secs.unwrap_or(UNNAMED_TIME_LIMIT_SECS)
 }
 
 pub(crate) fn resolve_identity(e: &Entry) -> (String, String, String, String) {
@@ -406,17 +442,36 @@ fn is_build(e: &Entry) -> bool {
     matches!(e.step, None | Some(Step::Build))
 }
 
-fn entry_offer_key(e: &Entry) -> String {
-    resolve_identity(e).2
-}
-
-/// The file a path leads to, however it is spelt, so that none is read twice.
+/// The file a path leads to, however it is spelt, so that none is read twice. A journal that
+/// does not exist yet is followed through a dangling symlink and placed in its resolved directory.
 fn identity(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let mut path = path.to_path_buf();
+    // As many links as the kernel follows; a loop fails at open.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    match std::fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        Err(_) => path,
+    }
 }
 
-/// Load `runs_path` and `results_path`, collapsing in-flight intent lines with their
-/// matching completed `(order_id, attempt, offer)` line (excluding `start_failed`).
+/// Load `runs_path` and `results_path`, collapsing in-flight intent lines with the later
+/// line that ends them.
 pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs> {
     let mut runs = Runs::default();
     read_jsonl(runs_path, &mut runs)?;
@@ -425,33 +480,30 @@ pub(crate) fn load_entries(runs_path: &Path, results_path: &Path) -> Result<Runs
     }
     let raw_entries = std::mem::take(&mut runs.entries);
 
-    // Collapse in-flight intent lines with the completed line of the SAME (ids, attempt,
-    // offer, step): a review must not stand in for a build. Exclude `start_failed` so a rewound candidate-1 start_failed never shadows
-    // candidate-2's killed `inflight: true` attempt. Keep an intent line alone when `cai`
-    // died mid-run (it is the attempt's only record, counted once). Two requests each have
-    // their own attempt 1.
-    type AttemptKey = ((String, String, String), u8, String, Step);
+    // An intent line is ended by ONE later line of the same (ids, kind, tier, attempt,
+    // offer, step), completed or `start_failed`, and each such line ends one intent only:
+    // a killed run must not vanish behind a run before or a retry after it. A review must
+    // not stand in for a build. An intent line left alone is that attempt's only record.
+    // Two requests each have their own attempt 1.
+    type AttemptKey = ((String, String, String), (String, String, String), u8, Step);
     let attempt_key = |e: &Entry| -> Option<AttemptKey> {
         let step = e.step.unwrap_or(Step::Build);
-        run_ids(e).map(|ids| (ids, e.attempt.unwrap_or(1), entry_offer_key(e), step))
+        let (kind, tier, offer, _) = resolve_identity(e);
+        run_ids(e).map(|ids| (ids, (kind, tier, offer), e.attempt.unwrap_or(1), step))
     };
-    let has_completed: std::collections::HashSet<AttemptKey> = raw_entries
-        .iter()
-        .filter(|e| !e.inflight && !is_start_failed(e))
-        .filter_map(attempt_key)
-        .collect();
-    // A start that failed after its intent line ends that line too. Only a later one does:
-    // an earlier one is another candidate's.
-    let mut failed_later = std::collections::HashSet::new();
+    // Backwards: the ends that have not yet found their intent line.
+    let mut unmatched: HashMap<AttemptKey, usize> = HashMap::new();
     let mut ended = vec![false; raw_entries.len()];
     for (at, e) in raw_entries.iter().enumerate().rev() {
         let Some(key) = attempt_key(e) else {
             continue;
         };
-        if e.inflight {
-            ended[at] = has_completed.contains(&key) || failed_later.contains(&key);
-        } else if is_start_failed(e) {
-            failed_later.insert(key);
+        let count = unmatched.entry(key).or_default();
+        if !e.inflight {
+            *count += 1;
+        } else if *count > 0 {
+            *count -= 1;
+            ended[at] = true;
         }
     }
     runs.entries = raw_entries
@@ -580,18 +632,21 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
+    /// The row of a run and how much the run says it did the work: see `rank`.
+    type Held = Option<(u8, RowKey)>;
     /// One build attempt at a piece: where a verdict that names it counts.
     struct Request {
         piece: Piece,
-        /// Row of its winning attempt, else of its first that started.
-        row: Option<RowKey>,
+        /// Row of its winning attempt, else of its last that gave an answer, else of its
+        /// first that started.
+        row: Held,
     }
     #[derive(Default)]
     struct PieceAgg {
         /// `((ts, file order), row)` of the first build attempt that started.
         start: Option<((u64, usize), RowKey)>,
-        /// Row of the last winning attempt, else of the first that started.
-        row: Option<RowKey>,
+        /// As [`Request::row`], over all build runs of the piece.
+        row: Held,
         has_requests: bool,
         cost: Option<f64>,
         cost_incomplete: bool,
@@ -602,6 +657,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         by_order_id: usize,
         /// The latest verdict.
         latest: Option<Judged>,
+        /// The latest `LAND` verdict whose attempt has a row.
+        last_land: Option<((u64, usize), RowKey)>,
         /// Requests the factory reported an outcome for, and whether the one that counts
         /// closes the slice.
         reported: BTreeMap<String, bool>,
@@ -615,7 +672,6 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         at: (u64, usize),
         land: bool,
         request: Option<String>,
-        row: Option<RowKey>,
     }
     impl PieceAgg {
         /// Every run that started costs money, refused ones and reviews included. A cost
@@ -648,13 +704,25 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         let started = !is_start_failed(e);
         let (kind, tier, offer, _) = resolve_identity(e);
         let row = (kind, tier, offer);
-        let takes = |held: &Option<RowKey>| e.winner || (held.is_none() && started);
+        // 2: it won. 1: it ended with an answer. 0: it only started.
+        let rank = if !e.inflight && e.winner {
+            2
+        } else {
+            u8::from(!e.inflight && answer(e) == Answer::Given)
+        };
+        let takes = |held: &Held| {
+            started
+                && held
+                    .as_ref()
+                    .is_none_or(|(had, _)| rank > *had || (rank == *had && rank > 0))
+        };
         let agg = pieces.entry(piece.clone()).or_default();
         if takes(&agg.row) {
-            agg.row = Some(row.clone());
+            agg.row = Some((rank, row.clone()));
         }
         if started {
-            let at = (e.ts, idx);
+            // A run without a time is not the earliest one.
+            let at = (e.ts.unwrap_or(u64::MAX), idx);
             if agg.start.as_ref().is_none_or(|(first, _)| at < *first) {
                 agg.start = Some((at, row.clone()));
             }
@@ -666,10 +734,12 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 .entry(request_id.to_owned())
                 .or_insert(Request { piece, row: None });
             if takes(&request.row) {
-                request.row = Some(row);
+                request.row = Some((rank, row));
             }
         }
     }
+
+    let row_of = |held: &Held| held.as_ref().map(|(_, row)| row.clone());
 
     // Reviews, checks and the rest add their cost to the piece: of the attempt they say
     // they reviewed, else of their own ids.
@@ -684,6 +754,8 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         match reviewed
             .or_else(|| piece_of(e))
             .and_then(|p| pieces.get_mut(&p))
+            // A piece that never started is in no figure, so nothing charged to it is.
+            .filter(|agg| agg.start.is_some())
         {
             Some(agg) => agg.charge(e),
             None => runs_without_piece += 1,
@@ -723,7 +795,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         let named = v.request_id.as_ref().and_then(|id| requests.get(id));
         let order_id = v.order_id.as_deref();
         let (piece, row, by_order_id) = match (named, order_id) {
-            (Some(request), _) => (Some(request.piece.clone()), request.row.clone(), false),
+            (Some(request), _) => (Some(request.piece.clone()), row_of(&request.row), false),
             (None, None) => return Err(Unjoined::NoOrder),
             (None, Some(order_id)) => {
                 let slice = v
@@ -773,8 +845,13 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 at,
                 land: v.verdict == "LAND",
                 request: v.request_id.clone(),
-                row,
             });
+        }
+        if v.verdict == "LAND"
+            && let Some(row) = row
+            && agg.last_land.as_ref().is_none_or(|(prev, _)| at >= *prev)
+        {
+            agg.last_land = Some((at, row));
         }
     }
 
@@ -798,16 +875,17 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         }
         agg.reported.insert(o.request_id.clone(), o.closes_slice());
         if o.landed_commit.is_none() {
-            match named.and_then(|request| request.row.clone()) {
+            match named.and_then(|request| row_of(&request.row)) {
                 Some(row) => *never_landed.entry(row).or_default() += 1,
                 None => never_landed_without_row += 1,
             }
         }
         agg.disagreement |= o.disagreement;
         if o.landed_commit.is_some() {
-            let at = (o.ts.unwrap_or(0), o.request_id.clone());
+            // A landing without a time is not the earliest one.
+            let at = (o.ts.unwrap_or(u64::MAX), o.request_id.clone());
             if agg.landed.as_ref().is_none_or(|(first, _)| at < *first) {
-                agg.landed = Some((at, named.and_then(|request| request.row.clone())));
+                agg.landed = Some((at, named.and_then(|request| row_of(&request.row))));
             }
         }
     }
@@ -921,8 +999,9 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                     }
             });
         if let Some((_, named)) = agg.landed {
-            let judged = agg.latest.and_then(|l| l.row);
-            if let Some(row) = named.or(judged).or(agg.row) {
+            // A FIX names an attempt that did not pass: it did not land the piece.
+            let judged = agg.last_land.map(|(_, row)| row);
+            if let Some(row) = named.or(judged).or_else(|| row_of(&agg.row)) {
                 by_row.entry(row).or_default().landed += 1;
             }
         }
@@ -1175,6 +1254,57 @@ mod tests {
             (&runs, 1)
         );
     }
+
+    #[test]
+    fn a_read_the_first_writer_overtook_is_made_again_under_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.jsonl");
+        let lock_path = dir.path().join("runs.jsonl.lock");
+        let mut reads = 0;
+        let got = under_shared_lock(&path, || {
+            reads += 1;
+            if reads == 1 {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&lock_path)
+                    .unwrap();
+                file.lock().unwrap();
+            } else {
+                assert!(
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&lock_path)
+                        .unwrap()
+                        .try_lock()
+                        .is_err(),
+                    "shared lock must be held on retry"
+                );
+            }
+            Ok(reads)
+        });
+        assert_eq!(got.unwrap(), 2);
+        assert_eq!(reads, 2);
+
+        let mut reads = 0;
+        assert_eq!(
+            under_shared_lock(&path, || {
+                reads += 1;
+                Ok(7)
+            })
+            .unwrap(),
+            7
+        );
+        assert_eq!(reads, 1);
+
+        let mut reads = 0;
+        under_shared_lock(&dir.path().join("other.jsonl"), || {
+            reads += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reads, 1);
+    }
 }
 
 #[cfg(test)]
@@ -1192,9 +1322,9 @@ mod step2b_tests {
             concat!(
                 r#"{"kind":"act","tier":"fast","account":"free-acc","offer":"free-acc/auto/run-429","order_id":"o-1","model":"auto","attempt":1,"pass":false,"seconds":1.0,"cost":0.5,"winner":false}"#,
                 "\n",
-                r#"{"kind":"act","tier":"fast","account":"priv-acc","offer":"priv-acc/m-fast/priv-ok","order_id":"o-1","model":"m-fast","attempt":2,"pass":true,"seconds":2.0,"cost":1.5,"winner":true}"#,
-                "\n",
                 r#"{"kind":"act","tier":"fast","account":"priv-acc","offer":"priv-acc/m-fast/priv-ok","order_id":"o-1","model":"m-fast","attempt":2,"inflight":true,"pass":false,"seconds":0.0,"cost":null,"winner":false}"#,
+                "\n",
+                r#"{"kind":"act","tier":"fast","account":"priv-acc","offer":"priv-acc/m-fast/priv-ok","order_id":"o-1","model":"m-fast","attempt":2,"pass":true,"seconds":2.0,"cost":1.5,"winner":true}"#,
                 "\n",
             ),
         )
@@ -1232,6 +1362,18 @@ mod step2b_tests {
         assert_eq!(loser.pieces_started_here, 1, "{loser:?}");
         // Intent line collapsed: winner attempts == 1 (not inflated by the inflight row).
         assert_eq!(winner.attempts, 1, "{winner:?}");
+        assert_eq!(winner.runs_unknown, 0, "{winner:?}");
+        // A landing goes to the attempt it names, whoever started the piece.
+        super::tests::land(&events, "o-1", "r9");
+        let rows = summarize_with_events(&runs, &dir.path().join("none.jsonl"), &events).unwrap();
+        let landed: Vec<_> = rows
+            .iter()
+            .map(|r| (r.offer.as_str(), r.landed_orders))
+            .collect();
+        assert_eq!(
+            landed,
+            [("free-acc/auto/run-429", 0), ("priv-acc/m-fast/priv-ok", 1)]
+        );
     }
 
     #[test]
@@ -1244,7 +1386,7 @@ mod step2b_tests {
             concat!(
                 r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":0.0,"cost":null,"winner":false,"inflight":false,"error":{"kind":"start_failed"}}"#,
                 "\n",
-                r#"{"kind":"act","tier":"fast","account":"acc2","offer":"acc2/m2/a2","order_id":"o-1","model":"m2","attempt":1,"pass":false,"seconds":0.0,"cost":null,"winner":false,"inflight":true}"#,
+                r#"{"kind":"act","tier":"fast","account":"acc1","offer":"acc1/m1/a1","order_id":"o-1","model":"m1","attempt":1,"pass":false,"seconds":0.0,"cost":null,"winner":false,"inflight":true}"#,
                 "\n",
             ),
         )
@@ -1253,9 +1395,9 @@ mod step2b_tests {
         assert_eq!(
             rows.len(),
             1,
-            "candidate 2's unfinished line must survive start_failed on candidate 1: {rows:?}"
+            "a later unfinished line must survive an earlier start_failed: {rows:?}"
         );
-        assert_eq!(rows[0].offer, "acc2/m2/a2");
+        assert_eq!(rows[0].offer, "acc1/m1/a1");
         assert_eq!((rows[0].attempts, rows[0].runs_unknown), (0, 1));
     }
 
