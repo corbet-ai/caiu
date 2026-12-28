@@ -13,8 +13,8 @@ path = "src/bin/caiu.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-caie = { git = "https://git.corbet.ch/corbet-ai/caie.git", rev = "d9aa179ec5bbb98aee8afacfcc76bfcb66c12ac0", version = "0.1.0", default-features = false }
-caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "61938889db029767b7d3f15426ef0ff39d83e31c", version = "0.1.0" }
+caie = { git = "https://git.corbet.ch/corbet-ai/caie.git", rev = "606f2c1b23ffa2c016846f166379ae0221c23f35", version = "0.1.0", default-features = false }
+caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "662181500d6b277462bde1a7d772204da3971be1", version = "0.1.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
