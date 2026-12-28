@@ -45,7 +45,6 @@ dependencies = [
  "anyhow",
  "caie",
  "caih",
- "libc",
  "serde",
  "serde_json",
  "tempfile",

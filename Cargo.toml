@@ -15,16 +15,11 @@ path = "src/bin/caiu.rs"
 anyhow = "1.0.105"
 caie = { git = "https://git.corbet.ch/corbet-ai/caie.git", rev = "d9aa179ec5bbb98aee8afacfcc76bfcb66c12ac0", version = "0.1.0", default-features = false }
 caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "61938889db029767b7d3f15426ef0ff39d83e31c", version = "0.1.0" }
-libc = "0.2.192"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-
-[lints.cargo]
-# Declared for the journal/report code that lands in the next slice; unused in the scaffold.
-unused_dependencies = "allow"
 
 [lints.rust]
 unsafe_code = "forbid"
