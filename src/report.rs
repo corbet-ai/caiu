@@ -388,8 +388,11 @@ pub(crate) fn answer(e: &Entry) -> Answer {
             | ErrorKind::QuotaExceeded
             | ErrorKind::AuthError
             | ErrorKind::NetworkError
+            | ErrorKind::ProviderError
             | ErrorKind::HarnessError
             | ErrorKind::NonZeroExit
+            | ErrorKind::CutOff
+            | ErrorKind::Empty
             | ErrorKind::Unparsable,
         ) => Answer::Failed,
         // The check failed, not the offer.
@@ -400,6 +403,8 @@ pub(crate) fn answer(e: &Entry) -> Answer {
             ErrorKind::StartFailed
             | ErrorKind::KilledBySignal
             | ErrorKind::Unsupported
+            // The filter may be too strict, or the order one that nobody should fill.
+            | ErrorKind::Refused
             | ErrorKind::ObserverMissingBinary
             | ErrorKind::ObserverMisconfigured
             | ErrorKind::ObserverTaskFailed
@@ -426,12 +431,15 @@ pub(crate) fn is_judged(e: &Entry) -> bool {
             | ErrorKind::TimedOut
             | ErrorKind::HarnessError
             | ErrorKind::NonZeroExit
+            | ErrorKind::CutOff
+            | ErrorKind::Refused
+            | ErrorKind::Empty
             | ErrorKind::Unparsable,
         ) => true,
         // It never came to work that could be good or bad: the plan was used up, the key or the
-        // bill refused, the line down, or the reason was ours. Whether an offer can be had is
-        // the question of the streak ([`answer`]). Held against the work as well, it would make
-        // the offers that are asked most, and so run dry first, look like the worst.
+        // bill refused, the provider or the line down, or the reason was ours. Whether an offer
+        // can be had is the question of the streak ([`answer`]). Held against the work as well, it
+        // would make the offers that are asked most, and so run dry first, look like the worst.
         Some(_) => false,
         // A finished run of a named step without a gate was judged by nobody here: the factory
         // checks a job itself. Records without a step keep counting.

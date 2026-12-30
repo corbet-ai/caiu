@@ -296,8 +296,11 @@ fn only_failures_of_the_offer_make_the_streak() {
         "quota_exceeded",
         "auth_error",
         "network_error",
+        "provider_error",
         "harness_error",
         "non_zero_exit",
+        "cut_off",
+        "empty",
         "unparsable",
     ] {
         let lines = [(); 3].map(|()| line(10, 1, &failure(kind)));
@@ -307,6 +310,7 @@ fn only_failures_of_the_offer_make_the_streak() {
     for kind in [
         "unsupported",
         "killed_by_signal",
+        "refused",
         "observer_task_failed",
         "a_kind_added_later",
     ] {

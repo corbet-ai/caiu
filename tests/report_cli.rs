@@ -1326,6 +1326,7 @@ fn a_limit_or_a_dead_line_says_nothing_about_the_work() {
         "payment_required",
         "auth_error",
         "network_error",
+        "provider_error",
         "killed_by_signal",
         "unsupported",
         "gate_start_failed",
@@ -1344,6 +1345,9 @@ fn a_limit_or_a_dead_line_says_nothing_about_the_work() {
         "timed_out",
         "harness_error",
         "non_zero_exit",
+        "cut_off",
+        "refused",
+        "empty",
         "unparsable",
     ] {
         let passed = run("act", ("o-1", "r-1", "r-1"), r#""pass":true"#);

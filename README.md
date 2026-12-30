@@ -172,13 +172,14 @@ and the costs, not in the first-pass rate; for `caiu skip` it is an answer and
 ends a failure streak. Records without a step count as before.
 
 Neither is a run judged that never came to work which could be good or bad: a
-limit, a refused key or bill, the line (`rate_limit`, `quota_exceeded`,
-`payment_required`, `auth_error`, `network_error`), or a reason of ours
-(`unsupported`, `killed_by_signal`, `gate_start_failed`, a kind not known here).
-Whether an offer can be had is what `caiu skip` asks, and its streak counts
-them; the first-pass rate is about the work alone. A run that took too long
-(`timed_out`) or broke off (`harness_error`, `non_zero_exit`, `unparsable`) is
-judged: nothing usable came of it.
+limit, a refused key or bill, the provider or the line down (`rate_limit`,
+`quota_exceeded`, `payment_required`, `auth_error`, `provider_error`,
+`network_error`), or a reason of ours (`unsupported`, `killed_by_signal`,
+`gate_start_failed`, a kind not known here). Whether an offer can be had is what
+`caiu skip` asks, and its streak counts them; the first-pass rate is about the
+work alone. A run that took too long (`timed_out`), broke off (`harness_error`,
+`non_zero_exit`, `unparsable`) or ended without a whole answer (`cut_off`,
+`empty`, `refused`) is judged: nothing usable came of it.
 
 `runs_not_judged` says how many of a row's runs were not judged, of either sort.
 
@@ -228,8 +229,8 @@ Whether an answer was good is the first-pass rate's matter.
 | An ended run | Error kind | The streak |
 |---|---|---|
 | got an answer | none, or `gate_failed`, `gate_timed_out`, `gate_start_failed` | ends, at any attempt |
-| failed, and it lies with the offer | `timed_out`, `rate_limit`, `payment_required`, `quota_exceeded`, `auth_error`, `network_error`, `harness_error`, `non_zero_exit`, `unparsable` | grows, if it is a first attempt |
-| failed for a reason of ours, or one that cannot be told | `unsupported`, `killed_by_signal`, `observer_*`, any kind not known here | unchanged |
+| failed, and it lies with the offer | `timed_out`, `rate_limit`, `payment_required`, `quota_exceeded`, `auth_error`, `network_error`, `provider_error`, `harness_error`, `non_zero_exit`, `cut_off`, `empty`, `unparsable` | grows, if it is a first attempt |
+| failed for a reason of ours, or one that cannot be told | `unsupported`, `killed_by_signal`, `refused` (a filter: too strict, or right), `observer_*`, any kind not known here | unchanged |
 
 A run that has not ended counts nowhere, and a `start_failed` one does not
 either. An older line that records a refusal of ours as `harness_error` cannot be
