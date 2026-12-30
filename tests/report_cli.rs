@@ -1312,6 +1312,49 @@ fn a_finished_job_nobody_judged_is_no_failed_first_attempt() {
 }
 
 #[test]
+fn a_limit_or_a_dead_line_says_nothing_about_the_work() {
+    let first = |request: &str, kind: &str| {
+        run(
+            "act",
+            ("o-1", request, request),
+            &format!(r#""pass":false,"error":{{"kind":"{kind}"}}"#),
+        )
+    };
+    for kind in [
+        "rate_limit",
+        "quota_exceeded",
+        "payment_required",
+        "auth_error",
+        "network_error",
+        "killed_by_signal",
+        "unsupported",
+        "gate_start_failed",
+        "a_kind_added_later",
+    ] {
+        let passed = run("act", ("o-1", "r-1", "r-1"), r#""pass":true"#);
+        let journal = Journal::new(&[passed, first("r-2", kind)], &[]);
+        let row = journal.json().remove(0);
+        assert_eq!(row["first_pass_rate"], 100.0, "{kind}: {row}");
+        assert_eq!(row["runs_not_judged"], 1, "{kind}: {row}");
+        assert_eq!(row["attempts"], 2, "{kind}: {row}");
+    }
+    for kind in [
+        "gate_failed",
+        "gate_timed_out",
+        "timed_out",
+        "harness_error",
+        "non_zero_exit",
+        "unparsable",
+    ] {
+        let passed = run("act", ("o-1", "r-1", "r-1"), r#""pass":true"#);
+        let journal = Journal::new(&[passed, first("r-2", kind)], &[]);
+        let row = journal.json().remove(0);
+        assert_eq!(row["first_pass_rate"], 50.0, "{kind}: {row}");
+        assert_eq!(row["runs_not_judged"], 0, "{kind}: {row}");
+    }
+}
+
+#[test]
 fn a_run_without_an_end_is_running_within_its_limit_and_unknown_past_it() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

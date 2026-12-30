@@ -165,8 +165,18 @@ A job's run has no gate here: the factory checks the work and reports the
 outcome. So a finished run of a named step that carries neither a gate nor an
 error, and did not pass, is **not judged**. It counts in `attempts`, the median
 and the costs, not in the first-pass rate; for `caiu skip` it is an answer and
-ends a failure streak. `runs_not_judged` says how many of a row's runs these
-are. Records without a step count as before.
+ends a failure streak. Records without a step count as before.
+
+Neither is a run judged that never came to work which could be good or bad: a
+limit, a refused key or bill, the line (`rate_limit`, `quota_exceeded`,
+`payment_required`, `auth_error`, `network_error`), or a reason of ours
+(`unsupported`, `killed_by_signal`, `gate_start_failed`, a kind not known here).
+Whether an offer can be had is what `caiu skip` asks, and its streak counts
+them; the first-pass rate is about the work alone. A run that took too long
+(`timed_out`) or broke off (`harness_error`, `non_zero_exit`, `unparsable`) is
+judged: nothing usable came of it.
+
+`runs_not_judged` says how many of a row's runs were not judged, of either sort.
 
 A run with no line saying it ended is in none of a row's own figures, neither
 the first-pass rate nor the streak. It is taken to be running while it is younger

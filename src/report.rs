@@ -93,8 +93,9 @@ pub struct SummaryRow {
     /// `None` when an offer only appeared on retry attempts (attempt >= 2) or in runs
     /// nobody judged.
     pub first_pass_rate: Option<f64>,
-    /// Finished runs of a step without a gate, an error or a pass: in `attempts`, the
-    /// median and the costs, in neither side of the first-pass rate.
+    /// Finished runs that say nothing about the work: nobody judged them, or they never came to
+    /// it (a limit, the line, a reason of ours). In `attempts`, the median and the costs, in
+    /// neither side of the first-pass rate.
     pub runs_not_judged: usize,
     /// Runs with no line saying they ended and still within their time limit: taken to be
     /// running. Like the unknown ones they are in none of the figures of the row's own runs;
@@ -361,17 +362,19 @@ pub(crate) enum Answer {
     Unknown,
 }
 
+fn error_kind(e: &Entry) -> Option<ErrorKind> {
+    let kind = e.error.as_ref()?.get("kind")?;
+    serde_json::from_value(kind.clone()).ok()
+}
+
 pub(crate) fn answer(e: &Entry) -> Answer {
     if e.pass {
         return Answer::Given;
     }
-    let Some(error) = &e.error else {
+    if e.error.is_none() {
         return Answer::Given;
-    };
-    let kind = error
-        .get("kind")
-        .and_then(|kind| serde_json::from_value::<ErrorKind>(kind.clone()).ok());
-    match kind {
+    }
+    match error_kind(e) {
         Some(
             ErrorKind::TimedOut
             | ErrorKind::RateLimit
@@ -404,12 +407,30 @@ pub(crate) fn answer(e: &Entry) -> Answer {
     }
 }
 
-/// Whether a run says how it went. A finished run of a named step that carries neither a
-/// gate nor an error, and did not pass, was judged by nobody here: the factory checks a job
-/// itself. Such a run is no first attempt that failed. Records without a step keep counting.
-/// A run that has not ended is not asked: it counts nowhere.
+/// Whether a run says how good the work of its offer is; only such a run counts in the
+/// first-pass rate. A run that has not ended is not asked: it counts nowhere.
 pub(crate) fn is_judged(e: &Entry) -> bool {
-    e.pass || e.step.is_none() || e.gate.is_some() || e.error.is_some()
+    if e.pass {
+        return true;
+    }
+    match error_kind(e) {
+        Some(
+            ErrorKind::GateFailed
+            | ErrorKind::GateTimedOut
+            | ErrorKind::TimedOut
+            | ErrorKind::HarnessError
+            | ErrorKind::NonZeroExit
+            | ErrorKind::Unparsable,
+        ) => true,
+        // It never came to work that could be good or bad: the plan was used up, the key or the
+        // bill refused, the line down, or the reason was ours. Whether an offer can be had is
+        // the question of the streak ([`answer`]). Held against the work as well, it would make
+        // the offers that are asked most, and so run dry first, look like the worst.
+        Some(_) => false,
+        // A finished run of a named step without a gate was judged by nobody here: the factory
+        // checks a job itself. Records without a step keep counting.
+        None => e.error.is_some() || e.gate.is_some() || e.step.is_none(),
+    }
 }
 
 /// After this long a run without an end, whose line names no time limit, is not running.
