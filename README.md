@@ -78,6 +78,30 @@ outcome proves no landing.
 `report::summarize_sources` does the same over several event files, for verdicts
 and outcomes kept apart.
 
+## What a model makes well
+
+Quality gates write one line per piece they judge (`caie`'s judged line, in `events.jsonl`).
+`caiu judged` joins them to the runs and says, per kind of piece and model, how many passed:
+
+```
+piece         for    model  passed  repairs passed  void  why failed             our faults
+web page      -      m1     1 of 4  2 of 2          1     contrast 3, too-tall 1  no-answer 1
+web page      -      m2     5 of 5  -               0
+```
+
+The kind of piece is the family's word and the verdict is its gate's; this crate only counts.
+
+| Rule | Why |
+|---|---|
+| A piece counts once, however many gates look at it: failed when one fails it, passed when one lets it pass and none fails it | two gates on one page are one page |
+| First tries and repairs (`piece.previous`) are apart | a repair has the gate's findings in its order |
+| `void` pieces are in no figure of the model; faults of ours are listed beside them | a fault of the order says nothing about the model |
+| The model is that of the attempt that won the request, else of its only attempt, else what the gate was told, else `unknown` | never a guess |
+| A target ("story", "feed") makes a row of its own | the same bytes can pass for one use and fail for another |
+
+Nothing is ranked. How much a difference between two rows is worth is a question for statistics
+over these counts. `judged::judged` gives the same to a library caller.
+
 ## What it costs to start with an offer
 
 The cost of a piece is the cost of **all** runs at it: every build attempt, the

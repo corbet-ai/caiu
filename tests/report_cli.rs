@@ -1705,3 +1705,45 @@ fn the_report_waits_for_a_writer_to_finish_its_line() {
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rows.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// The gate's lines and the runs meet in one table; a line about nobody's request is named.
+#[test]
+fn judged_says_what_each_model_makes_well() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("runs.jsonl"),
+        concat!(
+            r#"{"kind":"act","account":"acc","maker":"mk","model":"m1","request_id":"r-1","attempt":1,"pass":true,"winner":true,"seconds":1.0}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let gate = "2".repeat(40);
+    let line = |digest: &str, request: &str| {
+        let line = serde_json::json!({"event": "judged", "version": 1,
+            "gate": {"name": "web/gate", "commit": gate}, "judge": "code",
+            "piece": {"place": "web", "type": "page", "digest": format!("sha256:{}", digest.repeat(64))},
+            "result": "passed", "request_id": request});
+        caie::JudgedEvent::from_value(line).unwrap()
+    };
+    let events = dir.path().join("events.jsonl");
+    caie::record_judged(&events, &[line("a", "r-1"), line("b", "r-9")], 1).unwrap();
+    let judged = |json: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_caiu"))
+            .current_dir(dir.path())
+            .arg("judged")
+            .args(json)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let [stdout, stderr] = [out.stdout, out.stderr].map(|o| String::from_utf8(o).unwrap());
+        (stdout, stderr)
+    };
+    let (table, said) = judged(&[]);
+    assert!(table.contains("web page  -    m1       1 of 1"), "{table}");
+    assert!(table.contains("web page  -    unknown  1 of 1"), "{table}");
+    assert!(said.contains("1 judged line(s) name a request that no run has"));
+    let rows: serde_json::Value = serde_json::from_str(&judged(&["--json"]).0).unwrap();
+    assert_eq!(rows[1]["model"], "m1");
+    assert_eq!(rows[1]["type"], "page");
+}

@@ -55,6 +55,8 @@ pub(crate) struct Entry {
     pub(crate) slice_id: Option<String>,
     #[serde(default)]
     pub(crate) request_id: Option<String>,
+    #[serde(default)]
+    pub(crate) maker: Option<String>,
     pub(crate) model: String,
     #[serde(default)]
     pub(crate) cost: Option<f64>,
@@ -607,7 +609,8 @@ pub fn summarize_sources(
                 events.verdicts.push(verdict);
             }
             Event::OldOutcome(_) => events.old_form += 1,
-            Event::Outcome(_) | Event::Broken(_) => {}
+            // What a gate says about a piece is counted per model: see `crate::judged`.
+            Event::Outcome(_) | Event::Judged(_) | Event::Broken(_) => {}
         }
     }
     Ok(Summary {

@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use caiu::{feedback, report, table};
+use caiu::{feedback, judged, report, table};
 use serde::Serialize;
 
 fn print_usage() {
     eprintln!(
-        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--outcomes PATH] [--json]\n  caiu skip [--runs PATH] [--results PATH] [--json] [--all]"
+        "Usage:\n  caiu --version\n  caiu report [--runs PATH] [--results PATH] [--events PATH] [--outcomes PATH] [--json]\n  caiu judged [--runs PATH] [--results PATH] [--events PATH] [--json]\n  caiu skip [--runs PATH] [--results PATH] [--json] [--all]"
     );
 }
 
@@ -298,6 +298,41 @@ fn run_report(args: ReportArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Per kind of piece and model: how many pieces the gates let pass.
+fn run_judged(args: ReportArgs) -> ExitCode {
+    warn_missing(&args.named);
+    let mut events = vec![args.events.as_path()];
+    events.extend(args.outcomes.as_deref());
+    let said = match judged::judged(&args.runs, &args.results, &events) {
+        Ok(said) => said,
+        Err(err) => {
+            eprintln!("caiu: {err:#}");
+            return ExitCode::from(1);
+        }
+    };
+    warn_broken(&said.broken_lines);
+    if said.unknown_requests > 0 {
+        eprintln!(
+            "caiu: {} judged line(s) name a request that no run has",
+            said.unknown_requests
+        );
+    }
+    if args.json {
+        match serde_json::to_string_pretty(&said.rows) {
+            Ok(out) => println!("{out}"),
+            Err(err) => {
+                eprintln!("caiu: {err:#}");
+                return ExitCode::from(1);
+            }
+        }
+    } else if said.rows.is_empty() {
+        println!("no piece judged");
+    } else {
+        print!("{}", judged::render(&said.rows));
+    }
+    ExitCode::SUCCESS
+}
+
 struct SkipArgs {
     runs: PathBuf,
     results: PathBuf,
@@ -420,7 +455,8 @@ fn main() -> ExitCode {
             println!("caiu {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("report") => match parse_report_args(args) {
+        Some(command @ ("report" | "judged")) => match parse_report_args(args) {
+            Ok(parsed) if command == "judged" => run_judged(parsed),
             Ok(parsed) => run_report(parsed),
             Err(msg) => {
                 eprintln!("caiu: {msg}");

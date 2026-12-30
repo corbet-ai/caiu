@@ -1,11 +1,13 @@
 //! `caiu`: the usage journal (`runs.jsonl`, one line per attempt, locked append) and
-//! first-pass reporting per kind, tier and offer, with the verdict join.
+//! first-pass reporting per kind, tier and offer, with the verdict join; and what quality gates
+//! say about the pieces, per kind of piece and model.
 //!
 //! The journal holds one JSON line per attempt. Token counts and cost are `null` when
 //! the harness reports none and are never invented. Records carry structured fields
 //! only, never free text.
 
 pub mod feedback;
+pub mod judged;
 pub mod report;
 pub mod table;
 
