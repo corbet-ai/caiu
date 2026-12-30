@@ -138,6 +138,10 @@ landed.
 | `review_rounds_per_order` | all | bound verdicts per piece |
 | `unbound_verdicts` | all | verdicts bound to no commit range; in no other figure |
 
+The cost of a run is what its harness said. A harness knows the prices of its own maker and
+counts every other model by those, so a caller who has a price list uses
+`report::summarize_priced`: it works the cost out from the tokens of each run.
+
 A piece of unknown cost is in neither the sum nor the number of landed pieces:
 no cost is guessed. In text the figure, or the `-` where there is none, then reads
 `(incomplete, N left out)`.

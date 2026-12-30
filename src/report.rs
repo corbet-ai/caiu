@@ -59,6 +59,12 @@ pub(crate) struct Entry {
     pub(crate) maker: Option<String>,
     pub(crate) model: String,
     #[serde(default)]
+    pub(crate) tokens_in: Option<u64>,
+    #[serde(default)]
+    pub(crate) tokens_out: Option<u64>,
+    #[serde(default)]
+    pub(crate) tokens_cached: Option<u64>,
+    #[serde(default)]
     pub(crate) cost: Option<f64>,
     /// `None` on eval `results.jsonl` rows (single-attempt evaluations count as attempt 1).
     #[serde(default)]
@@ -557,6 +563,42 @@ pub fn summarize_joined(
     summarize_sources(runs_path, results_path, &[events_path])
 }
 
+/// What a run used, as far as its harness said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Used<'a> {
+    pub kind: Option<&'a str>,
+    pub model: &'a str,
+    /// Tokens read for the first time.
+    pub read: u64,
+    /// Tokens the provider still held from an earlier question.
+    pub read_again: u64,
+    pub written: u64,
+}
+
+/// [`summarize_joined`] with the cost of each run worked out by `price` from what it used. The
+/// harness's own figure is passed over: a harness knows the prices of its own maker and counts
+/// every other model by those, which for a small one comes out many times too high.
+pub fn summarize_priced(
+    runs_path: &Path,
+    results_path: &Path,
+    events_path: &Path,
+    price: impl Fn(&Used) -> Option<f64>,
+) -> Result<Summary> {
+    let mut runs = load_entries(runs_path, results_path)?;
+    for entry in &mut runs.entries {
+        let said = entry.tokens_in.is_some() || entry.tokens_out.is_some();
+        let used = Used {
+            kind: entry.kind.as_deref(),
+            model: &entry.model,
+            read: entry.tokens_in.unwrap_or(0),
+            read_again: entry.tokens_cached.unwrap_or(0),
+            written: entry.tokens_out.unwrap_or(0),
+        };
+        entry.cost = if said { price(&used) } else { None };
+    }
+    summarize_loaded(runs, &[events_path])
+}
+
 /// [`summarize_joined`] over several event files, for verdicts and outcomes kept apart. They
 /// are read as one journal in the order given (a file named twice is read once): for one
 /// request the outcome of a later file counts over that of an earlier one.
@@ -565,7 +607,10 @@ pub fn summarize_sources(
     results_path: &Path,
     event_paths: &[&Path],
 ) -> Result<Summary> {
-    let mut runs = load_entries(runs_path, results_path)?;
+    summarize_loaded(load_entries(runs_path, results_path)?, event_paths)
+}
+
+fn summarize_loaded(mut runs: Runs, event_paths: &[&Path]) -> Result<Summary> {
     let mut lines = Vec::new();
     let mut read = BTreeSet::new();
     for path in event_paths {
@@ -1254,6 +1299,42 @@ mod tests {
             "{row:?}"
         );
         assert!((row.review_rounds_per_order - 1.5).abs() < 1e-9, "{row:?}");
+    }
+
+    #[test]
+    fn a_price_from_outside_replaces_what_the_harness_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs.jsonl");
+        let line = |model: &str, tokens: &str| {
+            format!(
+                r#"{{"kind":"k","bucket":"b","source":"s","model":"{model}","attempt":1,"pass":true,"seconds":1.0,"cost":9.0{tokens}}}"#
+            )
+        };
+        let used = r#","tokens_in":100,"tokens_out":20,"tokens_cached":7"#;
+        let lines = [
+            line("known", used),
+            line("known", r#","tokens_in":null,"tokens_out":null"#),
+            line("strange", used),
+        ];
+        std::fs::write(&runs, lines.join("\n")).unwrap();
+        let none = dir.path().join("missing.jsonl");
+        let price = |used: &Used| {
+            assert_eq!((used.kind, used.read, used.read_again), (Some("k"), 100, 7));
+            (used.model == "known").then_some(used.written as f64)
+        };
+        let rows = summarize_priced(&runs, &none, &none, price).unwrap().rows;
+        let costs = |model: &str| {
+            let row = rows.iter().find(|row| row.model == model).unwrap();
+            (row.attempts, row.total_cost, row.cost_known_attempts)
+        };
+        // A run that says nothing of its tokens has no cost, and neither has an unknown model.
+        assert_eq!(costs("known"), (2, Some(20.0), 1));
+        assert_eq!(costs("strange"), (1, None, 0));
+        let own = summarize_joined(&runs, &none, &none).unwrap().rows;
+        assert_eq!(
+            own.iter().filter_map(|row| row.total_cost).sum::<f64>(),
+            27.0
+        );
     }
 
     #[test]
