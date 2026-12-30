@@ -52,7 +52,7 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pools: Vec<String>,
     pub attempt: u8,
-    /// What was asked for: the factory's order, or for a run of its own one `cai run`.
+    /// What was asked for: the factory's order, or for a run of its own one `cai job climb`.
     /// A line with an `order_id` and without `slice_id` and `request_id` is of the old form.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub order_id: String,
