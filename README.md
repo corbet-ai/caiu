@@ -258,8 +258,8 @@ Records carry structured fields only, never free text.
 
 `runs.jsonl` lines are byte-compatible with `cai` and `caih`: field names, `serde` defaults, `skip_serializing_if` attributes and
 `snake_case` `ErrorKind` variants (including `"start_failed"`). `slice_id`,
-`request_id`, `step`, `reviews` and `time_limit_secs` are new, optional and
-written only when set.
+`request_id`, `step`, `reviews`, `zone`, `named` and `time_limit_secs` are new,
+optional and written only when set.
 
 `events.jsonl` is read through the [`caie`](https://git.corbet.ch/corbet-ai/caie)
 crate, which owns its shape and its file lock.

@@ -76,9 +76,18 @@ pub struct RunRecord {
     /// Harness card id that launched this attempt.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub harness: String,
-    /// Maker of the offer (data from `v/`).
+    /// Maker of the offer, as its vendor sheet names it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub maker: String,
+    /// How secret the order was: `public`, `private` or `confidential`. Secret work goes to few
+    /// models only, so theirs is other work than that of the rest, and results of two models
+    /// compare within one zone. Empty in records that are older than the field.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zone: String,
+    /// The order asked for this very model. Without it the model was the first in the declared
+    /// order that could take the work. Whoever names a model may do so for the hard pieces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
     /// Attempt start, RFC 3339 UTC.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub started_at: String,
@@ -155,6 +164,8 @@ mod tests {
             offer: "acc/m1/a1".into(),
             harness: String::new(),
             maker: String::new(),
+            zone: "public".into(),
+            named: true,
             started_at: String::new(),
             exit_code: None,
             gate: None,
@@ -189,6 +200,7 @@ mod tests {
         assert!(!obj.contains_key("reviews"));
         assert!(!obj.contains_key("pools"));
         assert_eq!(obj["error"]["kind"], "start_failed");
+        assert!(obj["zone"] == "public" && obj["named"] == true);
 
         let parsed: RunRecord = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed, rec);
