@@ -26,8 +26,8 @@ dependencies = [
 
 [[package]]
 name = "caih"
-version = "0.2.0"
-source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=1c73fa971358a054318877ad1a796ce348075f28#1c73fa971358a054318877ad1a796ce348075f28"
+version = "0.3.0"
+source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=ce69ece0cce3513c0e14bdf7cb7df6b32dc6b95d#ce69ece0cce3513c0e14bdf7cb7df6b32dc6b95d"
 dependencies = [
  "anyhow",
  "cfrgl",
