@@ -1,6 +1,6 @@
 [package]
 name = "caiu"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 description = "caiu: Usage for the cai family — run journal and first-pass reporting per kind, tier and offer"
 repository = "https://git.corbet.ch/corbet-ai/caiu"
@@ -13,7 +13,7 @@ path = "src/bin/caiu.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-caie = { git = "https://git.corbet.ch/corbet-ai/caie.git", rev = "6af6be561992a745b1e8344b3d5c8f1a57b21e1f", version = "0.3.0", default-features = false }
+caie = { git = "https://git.corbet.ch/corbet-ai/caie.git", rev = "1ee35b934629ca15ab47b1ac64609ea8494a36e4", version = "0.3.1", default-features = false }
 caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "08b9cfa05eff9a70513a392c39b948ffd03ef372", version = "0.4.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

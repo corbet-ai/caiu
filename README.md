@@ -159,7 +159,9 @@ A run record may say what it did: `step` is `build`, `review`, `check` or
 `other`. A review run has its own `request_id` and names the attempt it reviewed
 in `reviews`; a verdict's `request_id` names that reviewed attempt, never the
 review run. A record without `step` counts as a build attempt, and
-`runs_without_step` says how many of a row's runs that are. A review, check or
+`runs_without_step` says how many of a row's runs that are. `review_runs` says how
+many looked at other work, so that what the quality gates ask of models can be
+watched apart from what they are there for. A review, check or
 other run of a piece nothing was built for is in no piece; `caiu report` says how
 many on standard error.
 

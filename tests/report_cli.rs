@@ -142,6 +142,7 @@ fn report_table_and_json_cover_landed_and_retry_only_offers() {
         "review_cost_per_landed_when_started_here",
         "review_rounds_per_order",
         "runs_without_step",
+        "review_runs",
     ];
     for item in arr {
         let obj = item.as_object().expect("row must be an object");
@@ -539,6 +540,8 @@ fn a_review_run_is_part_of_the_cost_and_also_shown_on_its_own() {
     let json = journal.json();
     assert_eq!(json[0]["review_cost_per_landed_when_started_here"], 30.0);
     assert_eq!(json[0]["runs_without_step"], 0);
+    let reviews = [&json[0]["review_runs"], &json[1]["review_runs"]];
+    assert_eq!(reviews, [0, 2]);
 }
 
 #[test]

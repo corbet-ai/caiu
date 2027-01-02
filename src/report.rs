@@ -169,6 +169,10 @@ pub struct SummaryRow {
     pub pieces_by_order_id: usize,
     /// Runs of this row that carry no `step` and are counted as build attempts.
     pub runs_without_step: usize,
+    /// Ended runs of this row that looked at other work (`step` is `review`): a quality gate or
+    /// a reviewer asked a model. They are in `attempts` and in the costs as well; this says how
+    /// much of the row is checking.
+    pub review_runs: usize,
 }
 
 /// The rows of a report, and everything that could not be given to one of them.
@@ -984,6 +988,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         account: String,
         model: String,
         runs_without_step: usize,
+        review_runs: usize,
     }
 
     let mut groups: BTreeMap<(String, String, String), Acc> = BTreeMap::new();
@@ -1008,6 +1013,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
         }
         slot.total_runs += 1;
         slot.runs_without_step += usize::from(e.step.is_none());
+        slot.review_runs += usize::from(e.step == Some(Step::Review));
         if e.pass {
             slot.total_passed += 1;
             if let Some(c) = e.cost {
@@ -1168,6 +1174,7 @@ fn aggregate(runs: Runs, events: &Events) -> Summary {
                 verdicts_by_order_id: p.verdicts_by_order_id,
                 pieces_by_order_id: p.pieces_by_order_id,
                 runs_without_step: acc.runs_without_step,
+                review_runs: acc.review_runs,
             }
         })
         .collect();
